@@ -1,6 +1,6 @@
 # Registrar: design draft (2026-11-09)
 
-Status: **draft, nothing built.** Names and shape agreed in conversation on 2026-11-09; the open decisions below are not decided.
+Status: **draft, nothing built; shape and scope decided 2026-11-09 (section 6).** Names and shape agreed in conversation on 2026-11-09; the open decisions below are not decided.
 Origin: the "thesis journal" idea of the 2026-11-08 planning session (`~/agentic_trading/summaries/2026-11-08_analyst_predictions_planning.md`).
 "Registrar" was chosen over TrackRecord, Logbook, Scorekeeper, Chronicle and Docket: it records and certifies, never alters, and decides nothing.
 
@@ -48,17 +48,23 @@ tracker plus the evidence snapshot. Do not build a second tracker: decide which 
 
 ## 5. Shape (recommendation, not decided)
 
-Start minimal: a library plus CLI, with a SQLite database and the labelling job run from crontab (or by an EventHub `message`). Add a REST layer
-(tokens as in the feeders) when the Analyst needs to file theses through a tool. No port is assigned until that is decided.
+Decided: start minimal: a library plus CLI, with a SQLite database and the labelling job run from crontab (or by an EventHub `message`). Add a REST layer
+(tokens as in the feeders) when the Analyst needs to file theses through a tool. No port is assigned until then.
 
-## 6. Open decisions
+## 6. Decisions (interview 2026-11-09) and what stays open
 
-1. Minimal (library + CLI + cron) or a daemon with REST and tokens from day one, consistent with the feeders?
-2. Reconcile with the shadow tracker of the 2026-11-05 plan: one system, which repo.
-3. The user's edge hypothesis: what, horizon, benchmark (still open since 2026-11-05).
-4. Tickers and futures, and how far back (stocks have deep daily history via Cboe; index futures have none usable; news has no history).
-5. Paid news archive or own history; futures history source (decision 4b: IBKR real-time vs delayed).
-6. Guards to design in: look-ahead (`published_at` vs `fetched_at`), revised prices, survivorship, vague success labels, small samples, LLM memory of past events (only forward testing is clean).
+Decided:
+1. **Shape:** minimal first: library + CLI + SQLite + labelling job run from crontab or an EventHub `message`. A REST layer with tokens (as in the feeders) comes when the Analyst needs a tool. No port yet.
+2. **Shadow tracker:** Registrar replaces it. It is the tracker of the 2026-11-05 plan plus the evidence snapshot, so `agentic_trading` keeps only a client. Do not build a second tracker.
+3. **First edge to test:** swing, days to weeks (horizons of about 5-20 sessions), benchmark SPY or the sector ETF. Works with the daily bars already available.
+4. **Instruments:** US stocks and ETFs only. Index futures wait (no usable history; decision 4b).
+5. **News history:** grow our own (keep collecting now, forward-test theses); an EDGAR filings backfill is to be checked. No paid archive for now.
+6. **Data quality (decision 4b):** stay on delayed data. Research grade, weekly/monthly horizons; revisit when theses show an edge worth acting on.
+
+Still open:
+- The exact edge hypothesis (what makes a swing thesis, the precise horizon and benchmark per thesis kind).
+- Which tickers or groups (a list from the user).
+- Guards to design in: look-ahead (`published_at` vs `fetched_at`), revised prices, survivorship, vague success labels, small samples, LLM memory of past events (only forward testing is clean).
 
 ## 7. Not verified
 Nothing here has run. Not checked: DataFeeder `asof` behaviour for every case the labeller needs, Cboe coverage for the user's list, EDGAR backfill.
