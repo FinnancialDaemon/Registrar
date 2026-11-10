@@ -3,13 +3,13 @@
 Append-only journal of trading theses and the evidence behind them, with deterministic outcome labelling against a benchmark.
 *File the thesis, freeze the evidence, grade it later.*
 
-**Status: design only, nothing built yet.** The draft design is in [`docs/registrar.md`](docs/registrar.md).
+**Status: design rewritten 2026-11-10 (prediction and analysis; real orders reported by hand, every filed version shadow-tracked, each thesis counted once, comparison by origin, audited Operator write path) and its filing format reconciled with the built Analysts outbox; nothing built yet.** The draft design is in [`docs/registrar.md`](docs/registrar.md).
 
-Registrar is a standalone service that keeps an honest record of trading theses. When a thesis is filed, by an agent or by you, it
-stores the ticker, the time, the rationale, the horizon, the benchmark and a snapshot of the evidence available at that moment.
-Entries are append-only. When a thesis's horizon passes, a deterministic job reads realized prices point-in-time and writes the
-outcome, so results are reproducible and never depend on an LLM's memory. It exists to answer one question with clean, forward-tested
-data: which signals and which analysts actually work? It makes no predictions and places no orders. It does not decide anything.
+Registrar is a standalone service that keeps an honest record of trading theses for a prediction and analysis system. When a thesis is filed it stores the ticker, the time, the rationale,
+a structured plan (entry, exit, stop, target, time limit), Counsel's verdict, the benchmark and a snapshot of the evidence available at that moment. Entries are append-only.
+Theses arrive from the Analysts outbox as bundle files (the Registrar never opens the Analysts database). Every filed version is shadow-tracked automatically as a simulated order, whatever Counsel or you decide, hit rates count each thesis once, your own ideas are compared with the Analyst's (by origin), and a deterministic job grades realized prices point-in-time, so results never depend on an LLM's memory.
+You place real orders by hand at the broker and report them (fills, status, fees, deviations, exit reason), through the Operator under your approval or the CLI; the Registrar then compares, per thesis, the simulated and your real result.
+It exists to answer with clean, forward-tested data: which signals, analysts and Counsel verdicts work, and whether your execution helped or hurt. It makes no predictions, places no orders and decides nothing.
 
 Part of the FinnancialDaemon system, next to
 [DataFeeder](https://github.com/FinnancialDaemon/DataFeeder) (prices),
