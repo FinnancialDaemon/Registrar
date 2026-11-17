@@ -1,5 +1,7 @@
 # Registrar
 
+**Amended 2026-11-17 (read `docs/plan_postgres_predictor_eval.md`): storage is PostgreSQL (schemas `registrar` = permanent append-only record, `predictor` = rebuildable replay and research), this repo also holds the Predictor (a deterministic batch job, never an LLM, replay never counted in the live record) and a pure `labelling` library; `registrar` never imports `predictor`; the build order is the thin slice S0-S7 of that page.** Wherever the text below says SQLite, read PostgreSQL.
+
 Standalone CLI/library (SQLite, cron-friendly) for a PREDICTION AND ANALYSIS system: it journals trading theses (a thesis = a lineage of filed versions, each with plan, Counsel's verdicts and frozen point-in-time evidence references, and an `origin` analyst|user), shadow-tracks EVERY filed version as a SIMULATED order,
 registers REAL orders as the user reports them (the user trades by hand at the broker), compares the two, and grades outcomes deterministically. **Status: design rewritten, scope corrected and filing format reconciled with the built Analysts 2026-11-10; no code yet.** Read `docs/registrar.md` first; if the doc and the code disagree, the code wins and the doc gets fixed.
 

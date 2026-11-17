@@ -1,5 +1,7 @@
 # Registrar: design (rewritten 2026-11-10; scope corrected, then reconciled with the built Analysts the same day)
 
+**Amended 2026-11-17: read `plan_postgres_predictor_eval.md` too.** PostgreSQL replaces SQLite (sections 2 and 5), the Predictor joins this repo as a second package, section 11 is superseded by that page's section 9, decisions D14-D18 are there.
+
 Status: **design only, nothing built.** Scope corrected by the user on 2026-11-10 (section 12): FinnancialDaemon is a **prediction and analysis system for stocks**.
 The user executes real orders BY HAND at the broker; the Registrar only REGISTERS what the user reports. No automated trading exists yet; integration comes only once the system is mature.
 The filing format (section 3a) was reconciled the same day with the **built** Analysts side (`~/FinnancialDaemon/Analysts`: `docs/analyst.md`, `src/analysts/store.py`, `thesis.py`, `cli.py`, read, not run). Where the two designs differed, this doc adapted to Analysts (section 14 lists every mismatch).
