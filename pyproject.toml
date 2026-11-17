@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "registrar"
+version = "0.1.0"
+description = "Permanent append-only record of trading theses, shadow tracking, and the Predictor, on PostgreSQL."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.12"
+dependencies = ["psycopg[binary]==3.3.8"]
+
+[project.optional-dependencies]
+test = ["pytest==9.1.1"]
+
+[project.scripts]
+registrar = "registrar.cli:main"
+predictor = "predictor.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["registrar*", "predictor*", "labelling*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "unit: fast tests, no database, no network",
+  "postgres: needs the registrar_test PostgreSQL database; skipped when absent",
+]
+
+[tool.setuptools.package-data]
+registrar = ["migrations/*.sql"]

@@ -1,0 +1,32 @@
+# EXAMPLE, NOT A RECOMMENDATION. 30 liquid US tickers, not screened for any criterion; survivorship bias applies.
+# Line format: SYMBOL [valid_from [valid_to]] (ISO dates). The benchmark (SPY) is NOT part of this universe.
+AAPL
+MSFT
+NVDA
+AMZN
+GOOGL
+META
+TSLA
+AVGO
+JPM
+V
+MA
+UNH
+XOM
+CVX
+JNJ
+PG
+KO
+PEP
+WMT
+COST
+HD
+DIS
+NFLX
+AMD
+INTC
+CSCO
+ORCL
+BAC
+PFE
+MRK
