@@ -65,7 +65,8 @@ def test_changed_params_or_code_need_their_own_window(inputs, capsys):
     out = capsys.readouterr().out
     assert "opened for current code+params: True" in out and "x" in out
     assert main(["holdout", "open", "--predictor", "rule_v0", "--reason", "x"], store=s) == 2   # needs --config
-    assert main(ho[:-1] + [str(c2), "--reason", "second window"], store=s, fetch=f) == 0
+    assert main(ho[:-1] + [str(c2), "--reason", "second window"], store=s, fetch=f) == 1   # another peek at the same window: needs the flag
+    assert main(ho[:-1] + [str(c2), "--reason", "second window", "--i-know-this-is-another-peek"], store=s, fetch=f) == 0
     assert main(base(c2), store=s, fetch=f) == 0
 
 

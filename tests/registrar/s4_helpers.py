@@ -119,3 +119,15 @@ def backdate_ingest(owner_dsn, instance_id, at):
                       (at, instance_id))
         finally:
             c.execute("ALTER TABLE registrar.thesis_versions ENABLE TRIGGER USER")
+
+
+def backdate_verdicts(owner_dsn, instance_id, at):
+    """TEST ONLY, test database only: like backdate_ingest, for counsel_verdicts.ingest_time (the server stamps it)."""
+    import psycopg
+    with psycopg.connect(owner_dsn, autocommit=True) as c:
+        c.execute("ALTER TABLE registrar.counsel_verdicts DISABLE TRIGGER USER")
+        try:
+            c.execute("UPDATE registrar.counsel_verdicts SET ingest_time = %s WHERE filing_id IN (SELECT id FROM registrar.filings WHERE instance_id = %s)",
+                      (at, instance_id))
+        finally:
+            c.execute("ALTER TABLE registrar.counsel_verdicts ENABLE TRIGGER USER")

@@ -71,7 +71,7 @@ def _checks(c, who: str) -> list[Result]:
     if c.execute("SELECT to_regclass('registrar.filing_releases')").fetchone()[0]:
         out += check_release(c, who)
     if c.execute("SELECT to_regclass('registrar.sim_orders')").fetchone()[0]:
-        out += [check_sim_orders(c), check_quote_free(c), check_archive(c), check_lineages(c), check_rules(c)]
+        out += [check_sim_orders(c), check_quote_free(c), check_archive(c), check_lineages(c), check_rules(c), check_verdict_guard(c)]
     return out
 
 
@@ -90,7 +90,7 @@ def check_release(c, who: str) -> list[Result]:
     role = c.execute("SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname = %s",
                      (RELEASE_ROLE,)).fetchone()
     if role is None:
-        return out + [Result("WARN", "release role", f"role {RELEASE_ROLE} does not exist: run scripts/create_pg_role.sql, set REGISTRAR_RELEASE_DSN (`gate release` needs it)")]
+        return out + [Result("WARN", "release role", f"role {RELEASE_ROLE} does not exist: run scripts/create_pg_role.sql, set REGISTRAR_RELEASE_DSN in {config.release_env_path()}, mode 600 (`gate release` needs it)")]
     problems = ["has a superuser-class attribute"] if role[0] else []
     tables = [r[0] for r in c.execute("SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                                       "WHERE n.nspname = 'registrar' AND c.relkind IN ('r','p')")]
@@ -106,9 +106,31 @@ def check_release(c, who: str) -> list[Result]:
         return out + [Result("FAIL", "release role", f"{RELEASE_ROLE}: " + "; ".join(problems))]
     if not c.execute("SELECT has_table_privilege(%s, 'registrar.filing_releases', 'INSERT')", (RELEASE_ROLE,)).fetchone()[0]:
         return out + [Result("WARN", "release role", f"{RELEASE_ROLE} cannot INSERT into filing_releases yet: re-run scripts/create_pg_role.sql (it grants once the schema exists)")]
-    if not config.dsn("release"):
-        return out + [Result("WARN", "release role", f"{RELEASE_ROLE} is set up, but REGISTRAR_RELEASE_DSN is not set: `gate release` will refuse")]
+    try:
+        rdsn = config.dsn("release")
+    except config.ReleaseConfigError as e:   # a loose file mode weakens the barrier (FAIL); a DSN in the shared db.env is only ignored (WARN)
+        return out + [Result("FAIL" if e.weak else "WARN", "release role", str(e))]
+    if not rdsn:
+        return out + [Result("WARN", "release role", f"{RELEASE_ROLE} is set up, but REGISTRAR_RELEASE_DSN is not set (env or {config.release_env_path()}): `gate release` will refuse")]
     return out + [Result("OK", "release role", f"{RELEASE_ROLE} holds INSERT only on {', '.join(sorted(RELEASE_MAY_INSERT))}; no UPDATE/DELETE/TRUNCATE; REGISTRAR_RELEASE_DSN set")]
+
+
+VERDICT_INDEXES = ("counsel_verdicts_one_per_filing", "counsel_verdicts_one_round_per_version")
+
+
+def check_verdict_guard(c) -> Result:
+    """Migration 0023: the trigger that refuses a verdict for a held, unreleased filing is present and enabled, and the two unique indexes
+    (one verdict per filing, one round per version) exist and are valid. Without them the release barrier can be walked around."""
+    bad = []
+    if not c.execute("SELECT 1 FROM pg_trigger WHERE tgrelid = 'registrar.counsel_verdicts'::regclass AND tgname = 'verdict_needs_applied_filing' "
+                     "AND NOT tgisinternal AND tgenabled IN ('O', 'A')").fetchone():
+        bad.append("trigger verdict_needs_applied_filing missing or disabled")
+    for ix in VERDICT_INDEXES:
+        if not c.execute("SELECT 1 FROM pg_index i JOIN pg_class x ON x.oid = i.indexrelid WHERE i.indrelid = 'registrar.counsel_verdicts'::regclass "
+                         "AND x.relname = %s AND i.indisunique AND i.indisvalid", (ix,)).fetchone():
+            bad.append(f"unique index {ix} missing")
+    return Result("FAIL", "verdict guard", "; ".join(bad) + " (run `registrar migrate`; a missing index with duplicate rows needs a person)") if bad \
+        else Result("OK", "verdict guard", "a verdict needs a non-held or released filing of its own thesis; one verdict per filing, one round per version")
 
 
 def check_sim_orders(c) -> Result:

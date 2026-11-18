@@ -129,12 +129,12 @@ def test_user_origin_and_edge_assessment(pg, temp_home):
                  "JOIN registrar.lineages l ON l.id=v.lineage_id WHERE l.instance_id=%s AND l.source_thesis_id=2", inst) == [("user", "weak", "idea", "evt-77")]
 
 
-def test_round_is_the_ordinal_of_the_verdict_in_the_lineage(pg, temp_home):
+def test_round_is_the_ordinal_of_the_verdict_in_its_version(pg, temp_home):
     b, inst = bundle_for()
     run(pg, b, temp_home)
     assert q(pg, "SELECT c.round, c.verdict, v.version FROM registrar.counsel_verdicts c JOIN registrar.thesis_versions v ON v.id=c.version_id "
-                 "JOIN registrar.lineages l ON l.id=v.lineage_id WHERE l.instance_id=%s AND l.source_thesis_id=1 ORDER BY c.round", inst) \
-        == [(1, "require_changes", 1), (2, "approve", 2)]
+                 "JOIN registrar.lineages l ON l.id=v.lineage_id WHERE l.instance_id=%s AND l.source_thesis_id=1 ORDER BY v.version", inst) \
+        == [(1, "require_changes", 1), (1, "approve", 2)]
 
 
 # ------------------------------------------------------------------------------------------------ tamper: whole bundle

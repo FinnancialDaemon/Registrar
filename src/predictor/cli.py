@@ -57,6 +57,8 @@ def _parser():
     h.add_argument("--version")
     h.add_argument("--config")
     h.add_argument("--reason")
+    h.add_argument("--i-know-this-is-another-peek", dest="peek", action="store_true",
+                   help="required when the window was opened before (by any predictor, any version, legacy rows included)")
     return p
 
 
@@ -108,7 +110,7 @@ def _report(a, store, fetch) -> int:
     rep = rp.build_report(preds, min_sample=rc["min_sample"], benchmark=bench, benchmark_bars=bars, trials=store.trials(),
                           rule=cfg.get("rule"), holdout=holdout, opened=opened,
                           base_rate_predictor=rc.get("base_rate_predictor", "null_random"),
-                          calibration_bins=rc.get("calibration_bins"))
+                          calibration_bins=rc.get("calibration_bins"), opens=store.holdout_opens())
     text = rp.render_json(rep) if a.json else rp.render_text(rep)
     if a.out:
         Path(a.out).write_text(text)
@@ -126,8 +128,11 @@ def _holdout(a, store, pred) -> int:
         return 2
     ver, ch = a.version or pred.version, pred.code_hash
     ph = pred.params_hash(json.loads(Path(a.config).read_text())["params"][pred.id])
+    opens = store.holdout_opens()
     if a.action == "status":
+        legacy = sum(1 for r in store.holdout_log() if r["code_hash"] is None)
         print(f"window: {store.holdout()}; {a.predictor} {ver} code {ch[:10]} params {ph[:10]}")
+        print(f"opens of this window: {opens} ({legacy} legacy unhashed); every open after the first is another look at the same window")
         print(f"opened for current code+params: {store.holdout_opened(a.predictor, ver, ch, ph)}")
         for l in (r for r in store.holdout_log() if r["predictor_id"] == a.predictor):
             if l["code_hash"] is None:
@@ -137,6 +142,10 @@ def _holdout(a, store, pred) -> int:
             print(f"  {l['ingest_time']} {l['version']} code {str(l['code_hash'])[:10]} params {str(l['params_hash'])[:10]} "
                   f"by {l['opened_by']}: {l['reason']} [{state}]")
         return 0
+    if opens and not a.peek:
+        print(f"FAIL: the sealed window was already opened {opens} time(s) (any predictor, legacy rows included); another open is another peek "
+              "at the same window. Repeat with --i-know-this-is-another-peek if you mean it")
+        return 1
     store.open_holdout(a.predictor, ver, ch, ph, a.reason, getpass.getuser())
     print(f"holdout opened for {a.predictor} {ver} code {ch[:10]} params {ph[:10]} (logged; once per code+params hash)")
     return 0

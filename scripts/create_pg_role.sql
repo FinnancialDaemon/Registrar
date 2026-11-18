@@ -68,4 +68,4 @@ SELECT 'GRANT INSERT ON registrar.filing_releases, registrar.filing_events, regi
 
 \unset QUIET
 \echo 'done: five roles exist and can connect to' :dbname
-\echo 'Next: set REGISTRAR_OWNER_DSN, REGISTRAR_DSN and REGISTRAR_RELEASE_DSN (see docs/usage.md), then: registrar migrate; registrar doctor'
+\echo 'Next: set REGISTRAR_OWNER_DSN and REGISTRAR_DSN in <home>/secrets/db.env; put REGISTRAR_RELEASE_DSN ONLY in <home>/secrets/release.env (mode 600), never in db.env (see docs/usage.md 4a), then: registrar migrate; registrar doctor'

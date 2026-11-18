@@ -32,6 +32,14 @@ LOCK_KEY = 7_352_004  # advisory lock: one ingest at a time
 HELD_REASON = "held until a human releases it (`registrar gate release`): never applied automatically"
 
 
+def _not_after(conn, now: datetime) -> datetime:
+    """The latest time a claimed freeze or verdict may carry: the earlier of this process's clock and the DATABASE's own clock, so an
+    unsynced or wrong client clock cannot let a future-dated row in (the database clock is the one that stamps ingest_time)."""
+    if not clock.db_clock_bounds():       # simulated time in tests only
+        return now
+    return min(now, conn.execute("SELECT clock_timestamp()").fetchone()[0])
+
+
 def registrar_ref(instance_id: str, outbox_id: int, row_hash: str) -> str:
     return f"rg1:{instance_id}:{outbox_id}:{row_hash[:12]}"
 
@@ -144,8 +152,9 @@ def _frozen(conn, b, row: Row, now, policy, res):
     f = B.check_frozen(row)
     present = _check_provenance(f, policy, row.id)
     lag_hours = policy["lag_hours"]
-    if f["frozen_at"] > now:
-        raise BundleRefused(f"frozen_at {row.payload['frozen_at']} is after the Registrar's clock {now.isoformat()}", row.id)
+    limit = _not_after(conn, now)
+    if f["frozen_at"] > limit:
+        raise BundleRefused(f"frozen_at {row.payload['frozen_at']} is after the Registrar's clock {limit.isoformat()} (the earlier of the process and database clocks)", row.id)
     inst = b.instance_id
     lin = _lineage(conn, inst, row.thesis_id)
     if lin and lin[1] != f["origin"]:
@@ -206,14 +215,13 @@ def _verdict_checks(conn, inst, row_id, thesis_id, payload_row: Row, now):
         raise BundleRefused(f"verdict content_hash differs from the filed hash of version {fields['version']}", row_id)
     if fields["at"] < v[2]:
         raise BundleRefused(f"verdict at {payload_row.payload['at']} is before the version's frozen_at (look-ahead)", row_id)
-    if fields["at"] > now:
-        raise BundleRefused("verdict at is after the Registrar's clock", row_id)
+    if fields["at"] > _not_after(conn, now):
+        raise BundleRefused("verdict at is after the Registrar's clock (the earlier of the process and database clocks)", row_id)
     return fields, v
 
 
 def _write_verdict(conn, inst, fid, outbox_id, fields, v):
-    rnd = conn.execute("SELECT count(*) FROM registrar.counsel_verdicts c JOIN registrar.thesis_versions tv ON tv.id = c.version_id "
-                       "JOIN registrar.filings f ON f.id = c.filing_id WHERE tv.lineage_id = %s AND f.outbox_id < %s", (v[3], outbox_id)).fetchone()[0] + 1
+    rnd = conn.execute("SELECT COALESCE(max(round), 0) + 1 FROM registrar.counsel_verdicts WHERE version_id = %s", (v[0],)).fetchone()[0]   # per version
     conn.execute("INSERT INTO registrar.counsel_verdicts (version_id, filing_id, round, at, verdict, concerns_json, reasoning, model, vendor, content_hash) "
                  "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                  (v[0], fid, rnd, fields["at"], fields["verdict"], Jsonb(fields["concerns"]), fields["reasoning"], fields["model"], fields["vendor"], fields["content_hash"]))

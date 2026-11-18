@@ -7,7 +7,7 @@ import pytest
 from conftest import connect
 from registrar import clock, lineage, rules, track
 from registrar.filing import ingest
-from s4_helpers import CLOCK_INGEST, FakePrices, add_rules, dumps, flat, full, market, reseal_row, row, seal, sessions
+from s4_helpers import backdate_verdicts, CLOCK_INGEST, FakePrices, add_rules, dumps, flat, full, market, reseal_row, row, seal, sessions
 
 pytestmark = pytest.mark.postgres
 GOOD = {"slippage_bps": 5, "commission_per_order": 1, "notional": 1000, "track_sessions": [1, 5], "adjustment": "as_traded", "provenance_required": {"analyst": [], "user": []}}
@@ -192,6 +192,7 @@ def timing(pg, inst, rv):
 def test_verdicts_stored_before_the_entry_are_before_outcome(world):
     pg, inst, rv = world
     tk(pg, inst, rv, FakePrices(market()), U(2026, 12, 8, 22, 0))
+    backdate_verdicts(pg["OWNER"], inst, U(2026, 11, 10, 20, 0))      # the server stamps real time; the fixtures live in November 2026
     # entry session opens Nov 12 09:30 ET; every verdict (Nov 10) is earlier. The user idea never triggered: cutoff = close of the 5th session
     assert timing(pg, inst, rv) == sorted([(1, "require_changes", True), (2, "approve", True), (1, "reject", True)])
 
@@ -205,6 +206,7 @@ def test_a_verdict_stored_after_the_entry_is_flagged_after_outcome(pg, temp_home
         ingest(pg["APP"], dumps(seal(rs, inst)), home=temp_home)
     rv = rules.add(pg["APP"], GOOD, note="t")
     tk(pg, inst, rv, FakePrices(market()), U(2026, 12, 8, 22, 0))
+    backdate_verdicts(pg["OWNER"], inst, U(2026, 11, 10, 20, 0))
     got = {(r[0], r[1]): r[2] for r in q(
         pg, "SELECT v.version, c.verdict, t.before_outcome FROM registrar.verdict_timing t JOIN registrar.counsel_verdicts c ON c.id=t.verdict_id "
             "JOIN registrar.thesis_versions v ON v.id=c.version_id JOIN registrar.lineages l ON l.id=v.lineage_id WHERE l.instance_id=%s AND t.rule_version=%s", inst, rv)}

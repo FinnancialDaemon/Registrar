@@ -66,6 +66,17 @@ def _stdin_is_tty() -> bool:
     return sys.stdin.isatty()
 
 
+def _tty_confirm(prompt: str) -> str | None:
+    """A line typed at the controlling terminal (/dev/tty), not stdin: None when there is no terminal to ask."""
+    try:
+        with open("/dev/tty", "r+") as tty:
+            tty.write(prompt)
+            tty.flush()
+            return tty.readline().strip()
+    except OSError:
+        return None
+
+
 def _app_dsn() -> str:
     d = config.dsn("app")
     if not d:

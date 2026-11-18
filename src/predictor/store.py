@@ -11,8 +11,9 @@ def _check_reason(reason: str):
         raise ValueError("a reason is required")
 
 
-_ALREADY = ("the holdout was already opened for {pid} {version} code {c} params {p}; changed code or params "
-            "is a new predictor and needs a new window")
+_ALREADY = ("the holdout was already opened for {pid} {version} code {c} params {p}. There is ONE sealed window and it cannot be "
+            "replaced: opening it again for changed code or params is another look at the same window, not a fresh test "
+            "(`holdout open ... --i-know-this-is-another-peek`)")
 REPORT_SOURCES = {"replay": "replay", "walkforward_test": "walkforward_oos"}   # train-window runs never enter a report
 
 
@@ -70,6 +71,10 @@ class MemoryStore:
 
     def holdout_log(self) -> list[dict]:
         return list(self._log)
+
+    def holdout_opens(self) -> int:
+        """How many times the (single) sealed window has been opened, legacy NULL-hash rows included."""
+        return len(self._log)
 
 
 class PgStore:
@@ -165,6 +170,11 @@ class PgStore:
     def holdout_log(self) -> list[dict]:
         with self._c() as c:
             return c.execute("SELECT * FROM predictor.holdout_log ORDER BY id").fetchall()
+
+    def holdout_opens(self) -> int:
+        """How many times the (single) sealed window has been opened, legacy NULL-hash rows included."""
+        with self._c() as c:
+            return c.execute("SELECT count(*) AS n FROM predictor.holdout_log").fetchone()["n"]
 
 
 def make_seal(store, pid: str, version: str, code_hash: str, params_hash: str):

@@ -350,13 +350,19 @@ def format_report(rep: Report) -> str:
 
 
 # ---------------------------------------------------------------------------------------------------- held verdicts
+LEGACY_LABEL = "applied before 0021 (auto)"    # a held row the old retry applied by itself: an event, no release row
+
+
 def held_verdicts(conn, instance_id: str | None = None) -> list:
     """Every counsel_verdict filing that was held (version not filed when it arrived), with its release if a human logged one."""
-    sql = ("SELECT f.instance_id, f.outbox_id, f.reason, r.released_by, r.ingest_time, r.reason FROM registrar.filings f "
-           "LEFT JOIN registrar.filing_releases r ON r.filing_id = f.id WHERE f.kind = 'counsel_verdict' AND f.status = 'held'"
+    sql = ("SELECT f.instance_id, f.outbox_id, f.reason, "
+           "COALESCE(r.released_by, CASE WHEN e.id IS NOT NULL THEN %s END), COALESCE(r.ingest_time, e.ingest_time), COALESCE(r.reason, e.reason) "
+           "FROM registrar.filings f LEFT JOIN registrar.filing_releases r ON r.filing_id = f.id "
+           "LEFT JOIN LATERAL (SELECT x.id, x.ingest_time, x.reason FROM registrar.filing_events x WHERE x.filing_id = f.id ORDER BY x.id LIMIT 1) e ON true "
+           "WHERE f.kind = 'counsel_verdict' AND f.status = 'held'"
            + (" AND f.instance_id = %s" if instance_id else "") + " ORDER BY f.instance_id, f.outbox_id")
     keys = ("instance_id", "outbox_id", "reason", "released_by", "released_at", "release_reason")
-    return [dict(zip(keys, r)) for r in conn.execute(sql, (instance_id,) if instance_id else ())]
+    return [dict(zip(keys, r)) for r in conn.execute(sql, (LEGACY_LABEL, instance_id) if instance_id else (LEGACY_LABEL,))]
 
 
 def release(dsn: str, instance_id: str, outbox_id: int, by: str, reason: str, *, os_user: str | None = None) -> int:
@@ -423,11 +429,20 @@ def run(ns, dsn: str) -> int:
             os_user = getpass.getuser()
         except Exception:  # noqa: BLE001
             os_user = None
-        from . import config
-        rdsn = config.dsn("release")
+        from . import cli, config
+        try:
+            rdsn = config.dsn("release")
+        except config.ReleaseConfigError as e:
+            print(f"REFUSED: {e}")
+            return 1
         if not rdsn:
-            print("REFUSED: releasing a held verdict needs its own database role: set REGISTRAR_RELEASE_DSN (registrar_release connection string; "
-                  "env or <home>/secrets/db.env). registrar_app cannot release; see docs/usage.md section 2.")
+            print("REFUSED: releasing a held verdict needs its own database role: put REGISTRAR_RELEASE_DSN (registrar_release connection string) in "
+                  f"{config.release_env_path()} (mode 600), or export it for this command. It is never read from db.env and never falls back to "
+                  "REGISTRAR_DSN; registrar_app cannot release. See docs/usage.md section 4a.")
+            return 1
+        typed = cli._tty_confirm(f"Release held verdict #{ns.filing} of {ns.instance}? Type the filing number ({ns.filing}) to confirm: ")
+        if typed != str(ns.filing):
+            print("REFUSED: confirmation not given at the terminal (the filing number must be typed at /dev/tty); nothing was released")
             return 1
         rid = release(rdsn, ns.instance, ns.filing, ns.by, ns.reason, os_user=os_user)
         print(f"release {rid}: verdict #{ns.filing} of {ns.instance} released by {ns.by} and applied; the next `filing ingest` of its row returns the receipt")

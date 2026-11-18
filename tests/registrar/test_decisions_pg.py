@@ -112,6 +112,7 @@ def test_cli_release_needs_a_human_terminal_and_gate_check_shows_the_state(pg, t
     out = capsys.readouterr().out
     assert "held verdict" in out and "1 held" in out and "not released" in out
     monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+    monkeypatch.setattr(cli, "_tty_confirm", lambda prompt: "3")
     assert main(args) == 0 and verdicts(pg, held) == 3
     assert main(["gate", "check", "--instance", held, "--rule-version", str(rv)]) in (0, 1)
     out = capsys.readouterr().out

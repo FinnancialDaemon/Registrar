@@ -168,7 +168,7 @@ def _no_bars_symbols(trials, pid, ver, ph, src, predicted) -> list:
 
 
 def build_report(preds, *, min_sample, benchmark=None, benchmark_bars=None, trials=(), rule=None, holdout=None,
-                 opened=(), base_rate_predictor="null_random", calibration_bins=None, z=Z_DEFAULT) -> dict:
+                 opened=(), base_rate_predictor="null_random", calibration_bins=None, z=Z_DEFAULT, opens=None) -> dict:
     if min_sample is None or int(min_sample) < 1:
         raise ValueError("min_sample is required (a positive integer, the user's politics; there is no default)")
     min_sample, z, opened = int(min_sample), _d(z), set(opened)
@@ -248,7 +248,7 @@ def build_report(preds, *, min_sample, benchmark=None, benchmark_bars=None, tria
     return {"label": LABEL, "weaknesses": list(WEAKNESSES), "min_sample": min_sample, "benchmark": benchmark,
             "cost_model": {k: (rule or {}).get(k) for k in ("rule_version", "slippage_bps", "commission_per_order", "notional")},
             "trials": {"total": len(trials), "by_predictor": dict(sorted(per_pred.items()))},
-            "holdout": {"sealed": bool(holdout), "opened": sorted(f"{a} {b} code {str(c)[:10]} params {str(d)[:10]}" for a, b, c, d in opened)},
+            "holdout": {"sealed": bool(holdout), "opens": opens, "opened": sorted(f"{a} {b} code {str(c)[:10]} params {str(d)[:10]}" for a, b, c, d in opened)},
             "cohorts": out}
 
 
@@ -263,7 +263,9 @@ def render_text(rep: dict) -> str:
          f"min_sample={rep['min_sample']}  benchmark={rep['benchmark'] or 'none'}",
          "cost model (returns are net, per equal notional): " + " ".join(f"{k}={v}" for k, v in rep["cost_model"].items()),
          "sealed holdout: rows touching it are withheld per predictor code+params hash unless `predictor holdout open` was run for that hash"
-         + (f" (opened: {', '.join(rep['holdout']['opened'])})" if rep["holdout"]["opened"] else ""), ""]
+         + (f" (opened: {', '.join(rep['holdout']['opened'])})" if rep["holdout"]["opened"] else ""),
+         *([f"opens of the sealed window: {rep['holdout']['opens']} (legacy unhashed rows included); each open after the first is another look at the same window"]
+           if rep["holdout"].get("opens") is not None else []), ""]
     for c in rep["cohorts"]:
         L.append(f"== {c['predictor_id']} {c['version']}  source={c['source']}  replay_mode={c['replay_mode']}  "
                  f"params={c['params_hash'][:10]}  trials(predictor)={c['trials']}")

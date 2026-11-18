@@ -15,11 +15,39 @@ from s4_helpers import CLOCK_INGEST, add_rules, dumps, row, seal
 
 # ------------------------------------------------------------------------------------------------ no database needed
 @pytest.mark.unit
-def test_release_dsn_is_a_configured_role(temp_home, monkeypatch):
+def test_release_dsn_is_read_from_its_own_file_or_env_never_from_db_env(temp_home, monkeypatch):
     assert config.ROLE_VARS["release"] == "REGISTRAR_RELEASE_DSN" and config.dsn("release") is None
-    (temp_home / "secrets").mkdir()
-    (temp_home / "secrets" / "db.env").write_text("REGISTRAR_RELEASE_DSN=postgresql://x@h/d\n")
+    sec = temp_home / "secrets"; sec.mkdir()
+    (sec / "release.env").write_text("REGISTRAR_RELEASE_DSN=postgresql://x@h/d\n")
+    (sec / "release.env").chmod(0o600)
     assert config.dsn("release") == "postgresql://x@h/d"
+    monkeypatch.setenv("REGISTRAR_RELEASE_DSN", "postgresql://env@h/d")
+    assert config.dsn("release") == "postgresql://env@h/d"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("mode", [0o644, 0o640, 0o604, 0o660])
+def test_release_env_with_loose_permissions_is_refused(temp_home, mode):
+    sec = temp_home / "secrets"; sec.mkdir()
+    (sec / "release.env").write_text("REGISTRAR_RELEASE_DSN=postgresql://x@h/d\n")
+    (sec / "release.env").chmod(mode)
+    with pytest.raises(config.ReleaseConfigError, match="release.env") as e:
+        config.dsn("release")
+    assert "600" in str(e.value) and "postgresql://" not in str(e.value)
+
+
+@pytest.mark.unit
+def test_a_release_dsn_in_the_shared_db_env_is_refused_with_a_clear_error(temp_home):
+    sec = temp_home / "secrets"; sec.mkdir()
+    (sec / "db.env").write_text("REGISTRAR_RELEASE_DSN=postgresql://x@h/d\nREGISTRAR_DSN=postgresql://app@h/d\n")
+    with pytest.raises(config.ReleaseConfigError, match="release.env") as e:
+        config.dsn("release")
+    assert "db.env" in str(e.value) and "postgresql://" not in str(e.value)
+    assert config.dsn("app") == "postgresql://app@h/d"
+
+
+def _release_args():
+    return ["gate", "release", "--instance", "an-x", "--filing", "3", "--by", "Ana", "--reason", "why"]
 
 
 @pytest.mark.unit
@@ -29,8 +57,48 @@ def test_cli_release_refuses_clearly_without_the_release_dsn(temp_home, monkeypa
     monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
     called = []
     monkeypatch.setattr(gate, "release", lambda *a, **k: called.append(a))
-    assert main(["gate", "release", "--instance", "an-x", "--filing", "3", "--by", "Ana", "--reason", "why"]) == 1
-    assert "REGISTRAR_RELEASE_DSN" in capsys.readouterr().out and not called
+    assert main(_release_args()) == 1
+    out = capsys.readouterr().out
+    assert "REGISTRAR_RELEASE_DSN" in out and "release.env" in out and not called
+
+
+@pytest.mark.unit
+def test_cli_release_refuses_a_release_dsn_in_db_env(temp_home, monkeypatch, capsys):
+    from registrar import cli
+    monkeypatch.setenv("REGISTRAR_DSN", "postgresql://registrar_app@127.0.0.1/none")
+    (temp_home / "secrets").mkdir()
+    (temp_home / "secrets" / "db.env").write_text("REGISTRAR_RELEASE_DSN=postgresql://x@h/d\n")
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+    called = []
+    monkeypatch.setattr(gate, "release", lambda *a, **k: called.append(a))
+    assert main(_release_args()) == 1 and "release.env" in capsys.readouterr().out and not called
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("typed", ["4", "", "three", None])
+def test_cli_release_needs_the_filing_number_typed_at_the_terminal(temp_home, monkeypatch, capsys, typed):
+    from registrar import cli
+    monkeypatch.setenv("REGISTRAR_DSN", "postgresql://registrar_app@127.0.0.1/none")
+    monkeypatch.setenv("REGISTRAR_RELEASE_DSN", "postgresql://r@127.0.0.1/none")
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+    asked = []
+    monkeypatch.setattr(cli, "_tty_confirm", lambda prompt: asked.append(prompt) or typed)
+    called = []
+    monkeypatch.setattr(gate, "release", lambda *a, **k: called.append(a) or 7)
+    assert main(_release_args()) == 1 and not called
+    assert "confirm" in capsys.readouterr().out.lower() and asked and "3" in asked[0]
+
+
+@pytest.mark.unit
+def test_cli_release_proceeds_when_the_right_number_is_typed(temp_home, monkeypatch, capsys):
+    from registrar import cli
+    monkeypatch.setenv("REGISTRAR_DSN", "postgresql://registrar_app@127.0.0.1/none")
+    monkeypatch.setenv("REGISTRAR_RELEASE_DSN", "postgresql://r@127.0.0.1/none")
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+    monkeypatch.setattr(cli, "_tty_confirm", lambda prompt: "3")
+    called = []
+    monkeypatch.setattr(gate, "release", lambda *a, **k: called.append(a) or 7)
+    assert main(_release_args()) == 0 and len(called) == 1
 
 
 # ------------------------------------------------------------------------------------------------ privileges
@@ -99,6 +167,7 @@ def test_cli_release_uses_the_release_dsn(pg, temp_home, monkeypatch, capsys):
         ingest(pg["APP"], dumps(seal([row(i) for i in range(1, 16)], inst)), home=temp_home)
     monkeypatch.setenv("REGISTRAR_DSN", pg["APP"])
     monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+    monkeypatch.setattr(cli, "_tty_confirm", lambda prompt: "3")
     args = ["gate", "release", "--instance", inst, "--filing", "3", "--by", "Ana", "--reason", "why"]
     assert main(args) == 1 and "REGISTRAR_RELEASE_DSN" in capsys.readouterr().out
     monkeypatch.setenv("REGISTRAR_RELEASE_DSN", pg["RELEASE"])
@@ -146,3 +215,19 @@ def test_doctor_fails_if_the_release_role_holds_update(pg, monkeypatch):
         finally:
             o.execute("REVOKE UPDATE ON registrar.filings FROM registrar_release")
     assert res["release role"].status == "FAIL"
+
+
+@pg_mark
+def test_doctor_fails_on_a_loose_release_env_and_warns_on_a_release_dsn_in_db_env(pg, temp_home, monkeypatch):
+    monkeypatch.setenv("REGISTRAR_DSN", pg["APP"])
+    sec = temp_home / "secrets"; sec.mkdir(exist_ok=True)
+    (sec / "release.env").write_text(f"REGISTRAR_RELEASE_DSN={pg['RELEASE']}\n")
+    (sec / "release.env").chmod(0o644)
+    r = {x.name: x for x in doctor.run()}["release role"]
+    assert r.status == "FAIL" and "release.env" in r.detail and "postgresql://" not in r.detail
+    (sec / "release.env").chmod(0o600)
+    assert {x.name: x for x in doctor.run()}["release role"].status == "OK"
+    (sec / "release.env").unlink()
+    (sec / "db.env").write_text(f"REGISTRAR_RELEASE_DSN={pg['RELEASE']}\n")
+    r = {x.name: x for x in doctor.run()}["release role"]
+    assert r.status == "WARN" and "db.env" in r.detail and "postgresql://" not in r.detail

@@ -76,3 +76,12 @@ def test_legacy_version_keyed_rows_do_not_open_anything(pg):
         c.execute("INSERT INTO predictor.holdout_log (predictor_id, version, reason, opened_by) VALUES ('ll','1','old','me')")
     assert not s.holdout_opened("ll", "1", "c1", "p1")
     assert [r["code_hash"] for r in s.holdout_log() if r["predictor_id"] == "ll"] == [None]
+
+
+def test_holdout_opens_counts_every_row_legacy_included(pg):
+    s = PgStore(pg["PREDICTOR"])
+    n = s.holdout_opens()
+    s.open_holdout("cnt", "1", "c1", "p1", "why", "tester")
+    with connect(pg["PREDICTOR"]) as c:
+        c.execute("INSERT INTO predictor.holdout_log (predictor_id, version, reason, opened_by) VALUES ('cnt','0','old','me')")
+    assert s.holdout_opens() == n + 2 == len(s.holdout_log())
