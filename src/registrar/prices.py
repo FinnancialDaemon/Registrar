@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -42,6 +43,17 @@ class PriceSource(Protocol):
     def series(self, symbol: str, start: date, asof: datetime) -> Series: ...
 
 
+RATE_LIMIT_RETRIES = 6      # DataFeeder allows 120 requests per minute per token; a 429 is waited out, never skipped
+RATE_LIMIT_WAIT_S = 15.0
+
+
+def _retry_wait(e) -> float:
+    try:
+        return min(max(float(e.headers.get("Retry-After")), 1.0), 65.0)
+    except (TypeError, ValueError, AttributeError):
+        return RATE_LIMIT_WAIT_S
+
+
 class PriceSourceError(Exception):
     pass
 
@@ -64,15 +76,16 @@ class DataFeederSource:
     scale than the filed plan prices; that is refused (a skipped version), never guessed. Delisting is unknown to DataFeeder:
     `delisted` is always False. Loopback only over plain HTTP (DataFeeder has no TLS)."""
 
-    def __init__(self, url: str, token_file=DEFAULT_TOKEN_FILE, timeout: float = 30.0):
+    def __init__(self, url: str, token_file=None, timeout: float = 30.0, sleep=None):
         u = urlparse(url)
         if u.scheme not in ("http", "https") or not u.hostname:
             raise PriceSourceError("the DataFeeder URL must be http(s)://host[:port]/v1")
         if u.scheme == "http" and u.hostname not in _LOOPBACK:
             raise PriceSourceError("refusing plain http to a non-loopback DataFeeder (the token would travel in clear)")
         self.url = url.rstrip("/")
-        self._token_file = Path(token_file).expanduser()
+        self._token_file = Path(token_file or (config.home() / "secrets" / "datafeeder.token")).expanduser()
         self.timeout = timeout
+        self._sleep = sleep or time.sleep
 
     def __repr__(self):
         return f"DataFeederSource({self.url!r})"
@@ -91,16 +104,22 @@ class DataFeederSource:
         qs = "&".join(f"{k}={quote(str(v), safe='')}" for k, v in query.items())
         req = urllib.request.Request(f"{self.url}{path}?{qs}", headers={"Authorization": f"Bearer {self._token()}"})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # loopback: no proxy
-        try:
-            with opener.open(req, timeout=self.timeout) as r:
-                body = json.loads(r.read())
-        except urllib.error.HTTPError as e:
-            hint = " (check the token file: missing, revoked or expired token)" if e.code == 401 else ""
-            raise PriceSourceError(f"DataFeeder answered HTTP {e.code} for {what}{hint}") from None
-        except (urllib.error.URLError, OSError, TimeoutError) as e:
-            raise PriceSourceError(f"DataFeeder unreachable for {what} ({e.__class__.__name__})") from None
-        except ValueError:
-            raise PriceSourceError(f"DataFeeder sent a reply that is not JSON for {what}") from None
+        body = None
+        for attempt in range(RATE_LIMIT_RETRIES + 1):
+            try:
+                with opener.open(req, timeout=self.timeout) as r:
+                    body = json.loads(r.read())
+                break
+            except urllib.error.HTTPError as e:
+                if e.code == 429 and attempt < RATE_LIMIT_RETRIES:
+                    self._sleep(_retry_wait(e))
+                    continue
+                hint = " (check the token file: missing, revoked or expired token)" if e.code == 401 else ""
+                raise PriceSourceError(f"DataFeeder answered HTTP {e.code} for {what}{hint}") from None
+            except (urllib.error.URLError, OSError, TimeoutError) as e:
+                raise PriceSourceError(f"DataFeeder unreachable for {what} ({e.__class__.__name__})") from None
+            except ValueError:
+                raise PriceSourceError(f"DataFeeder sent a reply that is not JSON for {what}") from None
         if not isinstance(body, dict):
             raise PriceSourceError(f"DataFeeder sent an unexpected reply shape for {what}")
         return body

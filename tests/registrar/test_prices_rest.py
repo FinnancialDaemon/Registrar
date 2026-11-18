@@ -161,7 +161,7 @@ def test_old_or_future_adjustments_are_ignored(feeder, tokfile):
 def test_http_errors_are_clear_and_token_free(feeder, tokfile, status, word):
     feeder.routes["/v1/bars/X"] = (status, {"code": "x", "reason": f"echo {SECRET}"})
     with pytest.raises(PriceSourceError) as e:
-        src(feeder, tokfile).series("X", date(2026, 11, 1), ASOF)
+        src(feeder, tokfile, sleep=lambda s: None).series("X", date(2026, 11, 1), ASOF)
     assert word in str(e.value) and "X" in str(e.value)
     assert SECRET not in str(e.value) and SECRET not in repr(e.value) and "Bearer" not in str(e.value)
     assert SECRET not in "".join(map(str, e.value.args))
@@ -279,3 +279,53 @@ def test_predictor_default_token_path_is_the_registrar_home(monkeypatch, tmp_pat
     monkeypatch.setattr(pit, "http_fetcher", lambda base, tok, *a, **k: seen.update(tok=str(tok)) or None)
     pit.fetcher_from_env()
     assert seen["tok"] == str(tmp_path / "rh" / "secrets" / "datafeeder.token")
+
+
+def _flaky_429(feeder, path, times):
+    orig = feeder.routes.get
+    n = {"k": 0}
+
+    def get(key, default=None):
+        v = orig(key, default)
+        if key == path:
+            n["k"] += 1
+            if n["k"] <= times:
+                return (429, {"code": "rate_limited"})
+        return v
+    feeder.routes = type("R", (dict,), {"get": staticmethod(get)})(feeder.routes)
+
+
+def test_429_is_waited_out_and_retried(feeder, tokfile):
+    feeder.routes["/v1/bars/X"] = (200, bars_body())
+    feeder.routes["/v1/adjustments"] = (200, {"adjustments": []})
+    _flaky_429(feeder, "/v1/bars/X", 2)
+    waits = []
+    s = src(feeder, tokfile, sleep=waits.append).series("X", date(2026, 11, 1), ASOF)
+    assert len(s.bars) == 2 and len(waits) == 2
+
+
+def test_persistent_429_gives_up_after_the_retry_limit(feeder, tokfile):
+    from registrar import prices as pm
+    feeder.routes["/v1/bars/X"] = (429, {"code": "rate_limited"})
+    waits = []
+    with pytest.raises(PriceSourceError, match="429"):
+        src(feeder, tokfile, sleep=waits.append).series("X", date(2026, 11, 1), ASOF)
+    assert len(waits) == pm.RATE_LIMIT_RETRIES
+    assert len([c for c in feeder.calls if c["path"] == "/v1/bars/X"]) == pm.RATE_LIMIT_RETRIES + 1
+
+
+def test_predictor_fetcher_waits_out_429(feeder, tokfile):
+    from predictor import pit
+    feeder.routes["/v1/bars/X"] = (200, bars_body())
+    _flaky_429(feeder, "/v1/bars/X", 2)
+    waits = []
+    assert len(pit.http_fetcher(feeder.url, tokfile, sleep=waits.append)("X")) == 2 and len(waits) == 2
+
+
+def test_predictor_fetcher_gives_up_on_persistent_429(feeder, tokfile):
+    from predictor import pit
+    feeder.routes["/v1/bars/X"] = (429, {"code": "rate_limited"})
+    waits = []
+    with pytest.raises(pit.PitError, match="429"):
+        pit.http_fetcher(feeder.url, tokfile, sleep=waits.append)("X")
+    assert len(waits) == pit.RATE_LIMIT_RETRIES

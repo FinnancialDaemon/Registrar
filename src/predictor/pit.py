@@ -26,7 +26,20 @@ class PitError(Exception):
     pass
 
 
-def http_fetcher(base_url: str, token_file, timeout: float = 30.0):
+RATE_LIMIT_RETRIES = 6      # DataFeeder allows 120 requests per minute per token; a 429 is waited out, never skipped
+RATE_LIMIT_WAIT_S = 15.0
+
+
+def _retry_wait(e) -> float:
+    try:
+        return min(max(float(e.headers.get("Retry-After")), 1.0), 65.0)
+    except (TypeError, ValueError, AttributeError):
+        return RATE_LIMIT_WAIT_S
+
+
+def http_fetcher(base_url: str, token_file, timeout: float = 30.0, sleep=None):
+    import time
+    sleep = sleep or time.sleep
     base = base_url.rstrip("/")
     path = Path(token_file).expanduser()
 
@@ -38,13 +51,17 @@ def http_fetcher(base_url: str, token_file, timeout: float = 30.0):
         url = f"{base}/bars/{quote(symbol, safe='')}?timeframe=1d" + (f"&asof={quote(asof, safe='')}" if asof else "")
         req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # loopback: no proxy
-        try:
-            with opener.open(req, timeout=timeout) as r:
-                return json.loads(r.read())["bars"]
-        except urllib.error.HTTPError as e:
-            raise PitError(f"DataFeeder answered HTTP {e.code} for {symbol}") from None
-        except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as e:
-            raise PitError(f"DataFeeder unreachable or bad answer for {symbol} ({e.__class__.__name__})") from None
+        for attempt in range(RATE_LIMIT_RETRIES + 1):
+            try:
+                with opener.open(req, timeout=timeout) as r:
+                    return json.loads(r.read())["bars"]
+            except urllib.error.HTTPError as e:
+                if e.code == 429 and attempt < RATE_LIMIT_RETRIES:
+                    sleep(_retry_wait(e))
+                    continue
+                raise PitError(f"DataFeeder answered HTTP {e.code} for {symbol}") from None
+            except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as e:
+                raise PitError(f"DataFeeder unreachable or bad answer for {symbol} ({e.__class__.__name__})") from None
 
     return fetch
 
