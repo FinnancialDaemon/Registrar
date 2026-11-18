@@ -148,7 +148,7 @@ def test_doctor_fails_without_the_sim_order_of_a_version(env):
                         ("an-" + uuid.uuid4().hex, "ab" * 32)).fetchone()[0]
         lid = c.execute("INSERT INTO registrar.lineages (instance_id, source_thesis_id, subject, origin, first_filing_id) VALUES ('x', 1, 'X', 'analyst', %s) RETURNING id", (fid,)).fetchone()[0]
         c.execute("INSERT INTO registrar.thesis_versions (lineage_id, version, filing_id, frozen_at, as_of, content_hash, subject, instrument, direction, benchmark, "
-                  "horizon_sessions, success_json, plan_json, content_json, shadow_track_sent, received_at, lag_seconds) "
+                  "horizon_sessions, success_json, plan_json, content_json, shadow_track_sent, client_received_at, lag_seconds) "
                   "VALUES (%s, 1, %s, now(), now(), %s, 'X', 'stock', 'long', 'SPY', 5, '{}', '{}', '{}', true, now(), 0)", (lid, fid, "cd" * 32))
         assert check_sim_orders(c).status == "FAIL"
         c.rollback()

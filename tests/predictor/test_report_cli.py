@@ -103,7 +103,27 @@ def test_report_never_reads_the_sealed_holdout_unless_opened(tmp_path, capsys):
     assert main(["report", "--config", str(c), "--json"], store=s, fetch=f) == 0
     out = capsys.readouterr().out
     assert "99.000000" not in out and "2025-03-0" not in out
-    assert main(["holdout", "open", "--predictor", "rule_v0", "--reason", "x"], store=s, fetch=f) == 0
+    assert main(["holdout", "open", "--predictor", "rule_v0", "--config", str(c), "--reason", "x"], store=s, fetch=f) == 0
     capsys.readouterr()
     assert main(["report", "--config", str(c), "--json"], store=s, fetch=f) == 0
+    assert "99.000000" not in capsys.readouterr().out      # the sealed row has other params/code hashes: still withheld
+    s.open_holdout("rule_v0", "0.1", "y" , "x" * 64, "the row's own hashes", "me")
+    assert main(["report", "--config", str(c), "--json"], store=s, fetch=f) == 0
     assert "99.000000" in capsys.readouterr().out
+
+
+def test_report_queries_holdout_opened_once_per_distinct_hash_key(tmp_path, capsys):
+    c, _, s, f = _replayed(tmp_path)
+    calls = []
+    real = s.holdout_opened
+
+    def spy(*key):
+        calls.append(key)
+        return real(*key)
+
+    s.holdout_opened = spy
+    n_preds = len(s.report_predictions())
+    capsys.readouterr()
+    assert main(["report", "--config", str(c)], store=s, fetch=f) == 0
+    assert n_preds > 2
+    assert len(calls) == len(set(calls)) == 2

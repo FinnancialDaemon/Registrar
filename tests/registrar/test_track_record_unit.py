@@ -112,3 +112,12 @@ def test_registrar_does_not_import_predictor():
     assert "predictor" not in {a.name.split(".")[0] for n in ast.walk(ast.parse(MODULE.read_text()))
                                if isinstance(n, (ast.Import, ast.ImportFrom)) for a in getattr(n, "names", [])
                                if isinstance(n, ast.Import)} and "from predictor" not in MODULE.read_text()
+
+
+def test_provenance_absence_is_explicit_even_when_a_row_carries_nothing():
+    c = T.live_cohorts([live("hit"), live("miss")], min_sample=1)[0]
+    f = c["provenance"]["fields"]
+    assert all(v["present"] == 0 and v["absent"] == 2 for v in f.values()) and f["lens_name"]["carried_by_format"] is True
+    assert f["analyst_model"]["carried_by_format"] is False and "never guessed" in c["provenance"]["note"]
+    d = T.live_cohorts([{**live("hit"), "provenance_present": {"lens_name": "g"}}, live("miss")], min_sample=1)[0]["provenance"]["fields"]["lens_name"]
+    assert (d["present"], d["absent"]) == (1, 1)

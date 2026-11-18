@@ -58,10 +58,14 @@ def _med(xs):
     return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
 
 
+def hold_key(p: dict) -> tuple:
+    return (p["predictor_id"], p["version"], p.get("code_hash"), p.get("params_hash"))
+
+
 def visible(p: dict, holdout, opened) -> bool:
     """False when the row touches the sealed holdout (event, entry, exit or data date on or after its start) and the
-    holdout was not opened for this predictor version."""
-    if not holdout or (p["predictor_id"], p["version"]) in opened:
+    holdout was not opened for this predictor version + code hash + params hash."""
+    if not holdout or hold_key(p) in opened:
         return True
     start, o = _day(holdout["start"]), p["outcome"]
     dates = [p["event_time"], o.get("bars_asof")] + [(o.get(k) or {}).get("date") for k in ("entry", "exit")] \
@@ -150,6 +154,19 @@ def _universe_note(trials, key, base_key):
     return None if (a & b) or not a or not b else "WARNING: the base-rate trials list a different universe than this cohort"
 
 
+def _no_bars_symbols(trials, pid, ver, ph, src, predicted) -> list:
+    """Symbols with no bars up to the cohort's trial window end. Replay cohort: its replay trials. Walk-forward cohort:
+    only the last fold (latest window_end), since earlier folds end before later IPOs. Never a name predicted in the cohort."""
+    kinds = ("walkforward_test",) if src == "walkforward_oos" else ("replay",)
+    ts = [t for t in trials if t["predictor_id"] == pid and t["version"] == ver and t.get("kind", kinds[0]) in kinds
+          and (ph == "*" or t.get("params_hash") == ph)]
+    if src == "walkforward_oos" and ts:
+        last = max(str(t.get("window_end") or "") for t in ts)
+        ts = [t for t in ts if str(t.get("window_end") or "") == last]
+    return sorted({s for t in ts for s in ((t.get("result") or {}).get("counts") or {}).get("no_data_symbols", [])}
+                  - set(predicted))
+
+
 def build_report(preds, *, min_sample, benchmark=None, benchmark_bars=None, trials=(), rule=None, holdout=None,
                  opened=(), base_rate_predictor="null_random", calibration_bins=None, z=Z_DEFAULT) -> dict:
     if min_sample is None or int(min_sample) < 1:
@@ -179,9 +196,7 @@ def build_report(preds, *, min_sample, benchmark=None, benchmark_bars=None, tria
              "n_lineages": len(rws), "status": {k: v for k, v in status.items() if v},
              "n_graded": hit + miss,
              "trials": sum(1 for t in trials if t["predictor_id"] == pid and t["version"] == ver),
-             "no_data_symbols": sorted({s for t in trials if t["predictor_id"] == pid and t["version"] == ver
-                                        and (ph == "*" or t.get("params_hash") == ph)
-                                        for s in ((t.get("result") or {}).get("counts") or {}).get("no_data_symbols", [])})}
+             "no_data_symbols": _no_bars_symbols(trials, pid, ver, ph, src, {p["symbol"] for p in rws})}
         closed = _closed(rws)
         c["suppressed"] = c["n_graded"] < min_sample
         if c["suppressed"]:
@@ -233,7 +248,7 @@ def build_report(preds, *, min_sample, benchmark=None, benchmark_bars=None, tria
     return {"label": LABEL, "weaknesses": list(WEAKNESSES), "min_sample": min_sample, "benchmark": benchmark,
             "cost_model": {k: (rule or {}).get(k) for k in ("rule_version", "slippage_bps", "commission_per_order", "notional")},
             "trials": {"total": len(trials), "by_predictor": dict(sorted(per_pred.items()))},
-            "holdout": {"sealed": bool(holdout), "opened": sorted(f"{a} {b}" for a, b in opened)},
+            "holdout": {"sealed": bool(holdout), "opened": sorted(f"{a} {b} code {str(c)[:10]} params {str(d)[:10]}" for a, b, c, d in opened)},
             "cohorts": out}
 
 
@@ -247,7 +262,7 @@ def render_text(rep: dict) -> str:
          "selection among many trials inflates any headline below",
          f"min_sample={rep['min_sample']}  benchmark={rep['benchmark'] or 'none'}",
          "cost model (returns are net, per equal notional): " + " ".join(f"{k}={v}" for k, v in rep["cost_model"].items()),
-         "sealed holdout: rows touching it are withheld per predictor version unless `predictor holdout open` was run"
+         "sealed holdout: rows touching it are withheld per predictor code+params hash unless `predictor holdout open` was run for that hash"
          + (f" (opened: {', '.join(rep['holdout']['opened'])})" if rep["holdout"]["opened"] else ""), ""]
     for c in rep["cohorts"]:
         L.append(f"== {c['predictor_id']} {c['version']}  source={c['source']}  replay_mode={c['replay_mode']}  "
@@ -256,7 +271,7 @@ def render_text(rep: dict) -> str:
             c["n_lineages"], ", ".join(f"{k} {v}" for k, v in c["status"].items()) or "none", c["n_graded"],
             "" if c["suppressed"] else " (hit %d, miss %d)" % (c["hit"], c["miss"])))
         L.append(f"   not_triggered: {c['status'].get('not_triggered', 0)}   no_data: {c['status'].get('no_data', 0)}"
-                 + (f"   no_data symbols (no bars at all): {', '.join(c['no_data_symbols'])}" if c["no_data_symbols"] else ""))
+                 + (f"   no_data symbols (no bars up to the trial window end): {', '.join(c['no_data_symbols'])}" if c["no_data_symbols"] else ""))
         if c["suppressed"]:
             L += [f"   suppressed: {c['suppressed_reason']}", ""]
             continue

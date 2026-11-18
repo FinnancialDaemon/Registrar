@@ -32,6 +32,8 @@ def seeded(pg, tmp_path_factory):
     with clock.frozen(CLOCK_INGEST):
         ingest(pg["APP"], dumps(seal([row(3), row(4)], inst)), home=home)
         ingest(pg["APP"], dumps(seal(full()["pending"], inst)), home=home)
+    from registrar import gate
+    gate.release(pg["RELEASE"], inst, 3, "tester", "test release: a held verdict is applied only by a human")   # -> filing_events, filing_releases
     add_rules(pg["APP"])
     asof = datetime(2026, 12, 8, 22, 0, tzinfo=timezone.utc)
     track.run_track(pg["APP"], FakePrices(market()), now=asof)
@@ -44,7 +46,7 @@ def test_app_has_no_update_delete_truncate_privilege(pg, table):
     with connect(pg["APP"]) as c:
         for priv in ("UPDATE", "DELETE", "TRUNCATE"):
             assert not c.execute("SELECT has_table_privilege(current_user, %s, %s)", (f"registrar.{table}", priv)).fetchone()[0]
-        for priv in ("INSERT", "SELECT"):
+        for priv in ("INSERT", "SELECT") if table != "filing_events" else ("SELECT",):   # filing_events: INSERT is registrar_release's alone (0022)
             assert c.execute("SELECT has_table_privilege(current_user, %s, %s)", (f"registrar.{table}", priv)).fetchone()[0]
 
 

@@ -41,13 +41,36 @@ def test_replay_into_holdout_refused_until_opened(inputs, capsys):
     base = ["replay", "--predictor", "rule_v0", "--config", str(c), "--universe", str(u), "--from", "2024-06-03", "--to", "2025-03-03"]
     assert main(base, store=s, fetch=f) == 1
     assert "sealed" in capsys.readouterr().out.lower()
-    assert main(["holdout", "open", "--predictor", "rule_v0", "--reason", "x"], store=s, fetch=f) == 0
+    ho = ["holdout", "open", "--predictor", "rule_v0", "--config", str(c)]
+    assert main(ho + ["--reason", "x"], store=s, fetch=f) == 0
     assert main(base, store=s, fetch=f) == 0
-    assert main(["holdout", "open", "--predictor", "rule_v0", "--reason", "again"], store=s, fetch=f) == 1
+    assert main(ho + ["--reason", "again"], store=s, fetch=f) == 1
+
+
+def test_changed_params_or_code_need_their_own_window(inputs, capsys):
+    c, u = inputs
+    s, f = MemoryStore(), feed(("AAA", "BBB", "SPY"))
+    ho = ["holdout", "open", "--predictor", "rule_v0", "--config", str(c)]
+    base = lambda cfg: ["replay", "--predictor", "rule_v0", "--config", str(cfg), "--universe", str(u),
+                        "--from", "2024-06-03", "--to", "2025-03-03"]
+    assert main(ho + ["--reason", "x"], store=s, fetch=f) == 0
+    assert main(base(c), store=s, fetch=f) == 0
+    cfg = json.loads(c.read_text()); cfg["params"]["rule_v0"]["success_metric"] = "excess_return"
+    c2 = c.parent / "c2.json"; c2.write_text(json.dumps(cfg))
+    assert main(base(c2), store=s, fetch=f) == 1              # same version string, new params: sealed again
+    capsys.readouterr()
+    assert main(["holdout", "status", "--predictor", "rule_v0", "--config", str(c2)], store=s) == 0
+    assert "opened for current code+params: False" in capsys.readouterr().out
+    assert main(["holdout", "status", "--predictor", "rule_v0", "--config", str(c)], store=s) == 0
+    out = capsys.readouterr().out
+    assert "opened for current code+params: True" in out and "x" in out
+    assert main(["holdout", "open", "--predictor", "rule_v0", "--reason", "x"], store=s) == 2   # needs --config
+    assert main(ho[:-1] + [str(c2), "--reason", "second window"], store=s, fetch=f) == 0
+    assert main(base(c2), store=s, fetch=f) == 0
 
 
 def test_open_needs_reason(capsys):
-    assert main(["holdout", "open", "--predictor", "rule_v0"], store=MemoryStore()) == 2
+    assert main(["holdout", "open", "--predictor", "rule_v0", "--config", "x.json"], store=MemoryStore()) == 2
 
 
 def test_trials_and_walkforward(inputs, capsys):

@@ -12,7 +12,7 @@ from conftest import connect
 from registrar import clock, config, rules, track, track_record as T
 from registrar.cli import main
 from registrar.filing import ingest
-from s4_helpers import CLOCK_INGEST, FakePrices, add_rules, dumps, full, market, row, seal
+from s4_helpers import CLOCK_INGEST, FakePrices, add_rules, backdate_ingest, dumps, full, market, row, seal
 
 pytestmark = pytest.mark.postgres
 
@@ -33,6 +33,7 @@ def seeded(pg, tmp_path_factory):
     add_rules(pg["APP"])      # S6: provenance rule stated explicitly (off)
     with clock.frozen(CLOCK_INGEST):
         ingest(pg["APP"], dumps(seal(full()["pending"], inst)), home=home)
+    backdate_ingest(pg["OWNER"], inst, CLOCK_INGEST)     # the server stamps ingest_time; the fixtures are dated in the past
     v = rules.add(pg["APP"], {"slippage_bps": 5, "commission_per_order": 1, "notional": 1000, "track_sessions": [1, 5],
                               "adjustment": "as_traded", "min_sample": 1, "provenance_required": {"analyst": [], "user": []}}, note="test example")
     asof = datetime(2026, 12, 8, 22, 0, tzinfo=timezone.utc)
@@ -52,7 +53,7 @@ def seeded(pg, tmp_path_factory):
                               _pred("AAA", "2016-03-01", "0.000000", "miss", pid="null_random"),
                               _pred("BBB", "2016-03-04", "-1.000000", "miss", pid="null_random")])
     # holdout opened by the predictor owner for rule_v0: the track record must STILL not show it
-    s.open_holdout("s5_pred", "1", "test: owner peeks", "tester")
+    s.open_holdout("s5_pred", "1", "c" * 64, "p" * 64, "test: owner peeks", "tester")
     return {"inst": inst, "v": v, "year": str(y)}
 
 

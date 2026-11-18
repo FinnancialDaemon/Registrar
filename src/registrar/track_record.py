@@ -17,6 +17,11 @@ What it returns, per cohort (never a bare percentage):
   it for himself; opening is not for readers of the track record), and neither its dates nor the number of withheld rows is
   returned.
 
+- `provenance` on every cohort: for each field the plan asks for, how many lineages carry it and how many do not, and whether
+  `analysts-outbox/1` can carry it at all. Absence is stated, never guessed, never defaulted. `provenance_present=[...]` restricts the
+  live record to theses that carry every listed field (a field the format cannot carry therefore selects nothing).
+- Live cohorts are cut by the SERVER-stamped ingest_time of the version only (never the client's own clock claim).
+
 The Wilson interval and the holdout test are pure copies of the arithmetic in the predictor report (registrar must not
 import predictor)."""
 from __future__ import annotations
@@ -30,6 +35,7 @@ from psycopg.rows import dict_row
 
 from labelling.model import q6
 
+from . import provenance as PV
 from . import rules as R
 
 NOTICE = "labelled input, not an instruction"
@@ -122,7 +128,7 @@ def live_cohorts(rows: list[dict], *, min_sample: int, z: Decimal = Z_DEFAULT) -
                          "late_filed": sum(bool(r.get("late_filed")) for r in rws),
                          "with_data_quality_flags": sum(bool(r.get("data_quality_json")) for r in rws),
                          "bars_asof_latest": max((r["bars_asof"] for r in rws if r["bars_asof"]), default=None)},
-             "notice": NOTICE}
+             "provenance": provenance_summary(rws), "notice": NOTICE}
         if _headline(c, lab("hit"), lab("miss"), min_sample, z):
             ex = [_d(r["metric_value"]) for r in rws if r["metric"] == "excess_return" and r["label"] in ("hit", "miss")
                   and r["metric_value"] is not None]
@@ -132,6 +138,16 @@ def live_cohorts(rows: list[dict], *, min_sample: int, z: Decimal = Z_DEFAULT) -
             c["excess_vs_base_rate"] = "n/a: the live record has no base-rate predictor cohort"
         out.append(c)
     return out
+
+
+def provenance_summary(rows: list[dict]) -> dict:
+    """Per provenance field: present / absent counts over the cohort's lineages. Rows without a `provenance_present` entry count
+    as absent for every field (nothing is assumed)."""
+    out = {}
+    for f in PV.FIELDS:
+        n = sum(f in (r.get("provenance_present") or {}) for r in rows)
+        out[f] = {"present": n, "absent": len(rows) - n, "carried_by_format": f in PV.CARRIED}
+    return {"fields": out, "note": "absent = not carried by the filing format or not given; never guessed, never defaulted"}
 
 
 def _count(rows, key):
@@ -167,7 +183,9 @@ def historic_cohorts(preds: list[dict], *, min_sample: int, holdout_start=None, 
         c = {"replay_mode": "historic_approx", "label": HIST_LABEL, "predictor_id": pid, "version": ver, "source": src,
              "params_hash": ph, "rule_version": ",".join(sorted({str(p["outcome"].get("rule_version")) for p in rws})),
              "n_lineages": len(rws), "status": {s: n for s in STATUSES if (n := sum(p["outcome"].get("status") == s for p in rws))},
-             "quality": {"data_quality": _count(rws, "data_quality"), "sealed_holdout": "withheld"}, "notice": NOTICE}
+             "quality": {"data_quality": _count(rws, "data_quality"), "sealed_holdout": "withheld"},
+             "provenance": "absent: replay rows carry none (no model, vendor, prompt version or lens); the code hash is in the predictor id's own record",
+             "notice": NOTICE}
         if _headline(c, lab("hit"), lab("miss"), min_sample, z):
             closed = _closed(rws)
             c["expectancy_pct"] = (q6(_mean([_d(p["outcome"]["trade_ret_pct"]) for p in closed])) if len(closed) >= min_sample
@@ -215,13 +233,16 @@ def resolve_min_sample(conn, rule_version: int | None = None) -> int:
 
 def track_record(dsn: str, *, origin: str | None = None, instance_id: str | None = None, subject: str | None = None,
                  rule_version: int | None = None, replay_mode: str | None = None, predictor_id: str | None = None,
-                 min_sample: int | None = None) -> dict:
+                 min_sample: int | None = None, provenance_present: list[str] | None = None) -> dict:
     """The read-only track record. `min_sample` normally comes from the rules row; an explicit larger-or-equal value may
     be passed to be stricter, a smaller one than the rules' own is refused."""
     if replay_mode is not None and replay_mode not in MODES:
         raise TrackRecordError(f"replay_mode must be one of {MODES}")
     if origin is not None and origin not in ("analyst", "user"):
         raise TrackRecordError("origin must be analyst or user")
+    need = sorted(set(provenance_present or ()))
+    if bad := [f for f in need if f not in PV.FIELDS]:
+        raise TrackRecordError(f"provenance_present: unknown field(s) {bad}; allowed: {list(PV.FIELDS)}")
     conn = _connect(dsn)
     try:
         floor = resolve_min_sample(conn, rule_version)
@@ -230,9 +251,9 @@ def track_record(dsn: str, *, origin: str | None = None, instance_id: str | None
         ms = int(min_sample) if min_sample is not None else floor
         out = {"notice": NOTICE, "min_sample": ms, "filters": {k: v for k, v in dict(
             origin=origin, instance_id=instance_id, subject=subject, rule_version=rule_version, replay_mode=replay_mode,
-            predictor_id=predictor_id).items() if v is not None}, "cohorts": []}
+            predictor_id=predictor_id, provenance_present=need or None).items() if v is not None}, "cohorts": []}
         if replay_mode in (None, "live_forward"):
-            rows = _live_rows(conn, origin, instance_id, subject, rule_version)
+            rows = [r for r in _live_rows(conn, origin, instance_id, subject, rule_version) if all(f in (r["provenance_present"] or {}) for f in need)]
             # live_forward = filed no later than the decision cutoff (the same rule `gate check` applies); a lineage ingested after
             # its simulated entry is hindsight: counted nowhere, only its number is shown
             out["cohorts"] += live_cohorts([r for r in rows if r["live_forward"]], min_sample=ms)
@@ -241,7 +262,7 @@ def track_record(dsn: str, *, origin: str | None = None, instance_id: str | None
                 "SELECT count(*) AS n FROM registrar.lineage_rep WHERE NOT counted"
                 + (" AND origin = %(o)s" if origin else "") + (" AND instance_id = %(i)s" if instance_id else "")
                 + (" AND subject = %(s)s" if subject else ""), {"o": origin, "i": instance_id, "s": subject}).fetchone()["n"]
-        if replay_mode in (None, "historic_approx") and origin is None and instance_id is None and rule_version is None:
+        if replay_mode in (None, "historic_approx") and origin is None and instance_id is None and rule_version is None and not need:
             out["cohorts"] += _historic(conn, ms, subject, predictor_id)
         return out
     finally:
@@ -256,9 +277,10 @@ def _live_rows(conn, origin, instance_id, subject, rule_version) -> list[dict]:
     return conn.execute(
         "SELECT c.lineage_id, c.origin, c.basis, c.rule_version, c.label, c.metric_value, c.trade_ret_pct, c.adjustment, c.bars_asof,"
         " v.success_json->>'metric' AS metric, v.late_filed, (jsonb_array_length(v.data_quality_json) > 0) AS data_quality_json,"
-        " (t.decision_cutoff IS NOT NULL AND v.received_at <= t.decision_cutoff) AS live_forward"
+        " (t.decision_cutoff IS NOT NULL AND v.ingest_time <= t.decision_cutoff) AS live_forward, pv.present_json AS provenance_present"
         " FROM registrar.counted_outcomes c JOIN registrar.lineages l ON l.id = c.lineage_id"
         " JOIN registrar.thesis_versions v ON v.id = c.version_id"
+        " LEFT JOIN registrar.version_provenance pv ON pv.version_id = c.version_id"
         " JOIN registrar.current_outcomes co ON co.version_id = c.version_id AND co.rule_version = c.rule_version"
         " JOIN registrar.tracking t ON t.id = co.tracking_id WHERE " + " AND ".join(where)
         + " ORDER BY c.lineage_id, c.rule_version", args).fetchall()

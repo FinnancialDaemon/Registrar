@@ -3,6 +3,7 @@
   migrate | doctor
   filing ingest --from PATH [--receipts-out PATH]    PATH = a bundle file or a directory of *.json bundles
   filing status [--instance ID]
+  gate release --instance ID --filing N --by NAME --reason TEXT    (a human at a terminal; releases a held verdict)
   rules show [--all] | add --from FILE [--note TEXT]
   thesis list [--instance ID] [--origin analyst|user] [--subject S]
   track [--rule-version N] [--rerun] [--instance ID]    simulate every filed version; cron, after the close
@@ -47,17 +48,22 @@ def _parser() -> _Parser:
     t = sub.add_parser("thesis").add_subparsers(dest="sub", required=True, parser_class=_Parser)
     tl = t.add_parser("list")
     tl.add_argument("--instance"); tl.add_argument("--origin", choices=["analyst", "user"]); tl.add_argument("--subject")
-    gate.add_parser(sub, _Parser)  # S6: gate set|show|attest|check
+    gate.add_parser(sub, _Parser)  # S6: gate set|show|attest|release|check
     tr = sub.add_parser("track-record")  # S5: read-only, registrar_ro only, JSON out
     tr.add_argument("--origin", choices=["analyst", "user"]); tr.add_argument("--instance"); tr.add_argument("--subject")
     tr.add_argument("--rule-version", type=int); tr.add_argument("--replay-mode", choices=["live_forward", "historic_approx"])
     tr.add_argument("--predictor"); tr.add_argument("--min-sample", type=int)
+    tr.add_argument("--has-provenance", action="append", metavar="FIELD", help="only theses that carry this provenance field (repeatable)")
     for name in ("track", "label"):
         s = sub.add_parser(name)
         s.add_argument("--rule-version", type=int); s.add_argument("--instance")
         if name == "track":
             s.add_argument("--rerun", action="store_true")
     return p
+
+
+def _stdin_is_tty() -> bool:
+    return sys.stdin.isatty()
 
 
 def _app_dsn() -> str:
@@ -113,7 +119,8 @@ def _run(ns, source) -> int:
         if not dsn:
             raise RuntimeError("set REGISTRAR_RO_DSN (registrar_ro connection string): env or <home>/secrets/db.env")
         print(json.dumps(TR.track_record(dsn, origin=ns.origin, instance_id=ns.instance, subject=ns.subject, rule_version=ns.rule_version,
-                                         replay_mode=ns.replay_mode, predictor_id=ns.predictor, min_sample=ns.min_sample), sort_keys=True, indent=1))
+                                         replay_mode=ns.replay_mode, predictor_id=ns.predictor, min_sample=ns.min_sample,
+                                         provenance_present=ns.has_provenance), sort_keys=True, indent=1))
         return 0
     if ns.cmd == "track":
         src = source or prices.default_source()
@@ -212,9 +219,11 @@ def _thesis_list(ns) -> int:
             where.append(f"r.{col} = %s"); a.append(val)
     with psycopg.connect(_app_dsn(), autocommit=True) as c:
         for row in c.execute("SELECT r.lineage_id, r.instance_id, r.source_thesis_id, r.subject, r.origin, r.basis, "
-                             "(SELECT count(*) FROM registrar.thesis_versions v WHERE v.lineage_id = r.lineage_id) FROM registrar.lineage_rep r "
+                             "(SELECT count(*) FROM registrar.thesis_versions v WHERE v.lineage_id = r.lineage_id), "
+                             "(SELECT p.present_json FROM registrar.version_provenance p WHERE p.version_id = r.version_id) FROM registrar.lineage_rep r "
                              + ("WHERE " + " AND ".join(where) if where else "") + " ORDER BY r.lineage_id", a):
-            print(f"lineage {row[0]}  {row[1]}:{row[2]}  {row[3]:6} {row[4]:8} {row[5]:22} versions={row[6]}")
+            print(f"lineage {row[0]}  {row[1]}:{row[2]}  {row[3]:6} {row[4]:8} {row[5]:22} versions={row[6]}  "
+                  f"provenance={','.join(sorted(row[7])) if row[7] else 'absent'}")
     return 0
 
 

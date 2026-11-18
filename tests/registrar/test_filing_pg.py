@@ -218,7 +218,7 @@ def test_empty_bundle_is_a_noop(pg, temp_home):
 
 
 # ------------------------------------------------------------------------------------- held, unattached, anomalies
-def test_verdict_before_its_freeze_is_held_then_applied_later(pg, temp_home):
+def test_verdict_before_its_freeze_is_held_until_a_human_releases_it(pg, temp_home):
     inst = new_instance()
     part = seal([row(3), row(4)], inst)                     # verdict + lifecycle of version 1; the freeze (ids 1, 2) not filed yet
     r = run(pg, part, temp_home)
@@ -227,10 +227,15 @@ def test_verdict_before_its_freeze_is_held_then_applied_later(pg, temp_home):
     assert q(pg, "SELECT version_filed, lineage_id FROM registrar.lifecycle WHERE instance_id=%s", inst) == [(False, None)]
     assert q(pg, "SELECT count(*) FROM registrar.counsel_verdicts c JOIN registrar.filings f ON f.id=c.filing_id WHERE f.instance_id=%s", inst)[0][0] == 0
     assert r.receipts_file()["held"][0]["filing_id"] == 3
-    # now the whole outbox arrives (nothing was confirmed for the held row, so it is still pending upstream)
+    # now the whole outbox arrives (nothing was confirmed for the held row, so it is still pending upstream): the verdict STAYS held
     r2 = run(pg, seal([row(i) for i in range(1, 16)], inst), temp_home)
-    assert 3 in [x["filing_id"] for x in r2.receipts] and not r2.held
+    assert 3 not in [x["filing_id"] for x in r2.receipts] and [h[0] for h in r2.held] == [3]
+    assert q(pg, "SELECT count(*) FROM registrar.counsel_verdicts c JOIN registrar.filings f ON f.id=c.filing_id WHERE f.instance_id=%s", inst)[0][0] == 2
+    from registrar import gate
+    gate.release(pg["RELEASE"], inst, 3, "tester", "reviewed by hand")      # only a logged human release applies it
     assert q(pg, "SELECT count(*) FROM registrar.counsel_verdicts c JOIN registrar.filings f ON f.id=c.filing_id WHERE f.instance_id=%s", inst)[0][0] == 3
+    r3 = run(pg, seal([row(i) for i in range(1, 16)], inst), temp_home)
+    assert 3 in [x["filing_id"] for x in r3.receipts] and not r3.held
     assert q(pg, "SELECT e.status FROM registrar.filing_events e JOIN registrar.filings f ON f.id=e.filing_id WHERE f.instance_id=%s AND f.outbox_id=3", inst) == [("applied",)]
     assert q(pg, "SELECT status FROM registrar.filings WHERE instance_id=%s AND outbox_id=3", inst) == [("held",)]   # the row itself is never edited
 

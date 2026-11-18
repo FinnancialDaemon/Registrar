@@ -11,7 +11,7 @@ from conftest import connect
 from registrar import clock, gate, track
 from registrar.cli import main
 from registrar.filing import ingest
-from s4_helpers import CLOCK_INGEST, FakePrices, add_rules, dumps, full, market, seal
+from s4_helpers import CLOCK_INGEST, FakePrices, add_rules, backdate_ingest, dumps, full, market, seal
 
 pytestmark = pytest.mark.postgres
 ASOF = datetime(2026, 12, 8, 22, 0, tzinfo=timezone.utc)
@@ -39,6 +39,7 @@ def filed(pg, home):
     inst = "an-" + uuid.uuid4().hex
     with clock.frozen(CLOCK_INGEST):
         ingest(pg["APP"], dumps(seal(full()["pending"], inst)), home=home)
+    backdate_ingest(pg["OWNER"], inst, CLOCK_INGEST)     # the server stamps ingest_time; the fixtures are dated in the past
     return inst, rv
 
 

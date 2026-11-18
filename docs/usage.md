@@ -29,7 +29,7 @@ One grader (`labelling`, pure, versioned by `rule_version`) grades both, so repl
 
 ## 2. Setup
 
-**Roles and database.** Four PostgreSQL roles: `registrar_owner` (migrations only), `registrar_app` (insert and select on `registrar`, append-only), `registrar_ro` (select on both schemas), `predictor_app` (full on `predictor`). Create them once as a Postgres superuser (it prompts, hidden, for each password; the script contains none):
+**Roles and database.** Five PostgreSQL roles: `registrar_owner` (migrations only), `registrar_app` (insert and select on `registrar`, append-only, but not on `filing_releases` or `filing_events`), `registrar_release` (the only role that can release a held Counsel verdict, see section 4a), `registrar_ro` (select on both schemas), `predictor_app` (full on `predictor`). Create them once as a Postgres superuser (it prompts, hidden, for each password; the script contains none):
 
     sudo -u postgres psql -X -d postgres -v dbname=registrar -v set_password=1 -f scripts/create_pg_role.sql
 
@@ -43,6 +43,7 @@ Optional variables: `skip_create_db`, `connlimit`.
 | `REGISTRAR_DSN` | registrar_app | filing, rules, track, label, gate, thesis, doctor |
 | `REGISTRAR_RO_DSN` | registrar_ro | `registrar track-record` (refuses any other role) |
 | `REGISTRAR_PREDICTOR_DSN` | predictor_app | every `predictor` command |
+| `REGISTRAR_RELEASE_DSN` | registrar_release | `registrar gate release` only (it refuses without it and never falls back to `REGISTRAR_DSN`) |
 
 A DSN looks like `postgresql://registrar_app:PASSWORD@127.0.0.1:5432/registrar`.
 
@@ -94,11 +95,11 @@ Replace paths and dates with yours. The universe is a plain file, not a trading-
 
 6. **The sealed holdout.** The config's `holdout` window (dates are yours) is hidden from every command above. Check its state any time:
 
-       predictor holdout status --predictor rule_v0
+       predictor holdout status --predictor rule_v0 --config my_inputs.json
 
    Open it only once, at the very end, when you have finished tuning and want one final verdict. It is logged (who, when, why) and allowed once per predictor version:
 
-       predictor holdout open --predictor rule_v0 --reason "final check after freezing parameters, 2026-12-01"
+       predictor holdout open --predictor rule_v0 --config my_inputs.json --reason "final check after freezing parameters, 2026-12-01"
 
    After that, `predictor report` shows rows that touch the window for that version. To test another version you need a new window.
 
@@ -117,7 +118,7 @@ A cohort in `predictor report` looks like this (golden example from the tests):
 - **Excess vs benchmark.** Mean return of the trade versus the benchmark over the same window (no costs on the benchmark, outcomes are already net of your cost model, printed in the header). The interval must exclude zero on the positive side before you call it anything. Beating cash or SPY is the minimum.
 - **Excess vs base rate.** The cohort versus `null_random` on the same event dates. This is the number that says whether the rule's selection adds anything beyond "enter on these days at random with the same plan". A rule that does not beat it has no demonstrated edge, even with a high hit rate.
 - **n and suppression.** `n` is lineages counted once. Below `report.min_sample` (yours) a cohort prints counts only, no rates. Do not lower `min_sample` after seeing results.
-- **`not_triggered` and `no_data`.** `not_triggered` = the entry limit was never reached (that is information about the plan's realism, not a loss). `no_data` = no bars for a name or day, counted and never dropped silently; many of them, or "no_data symbols (no bars at all)", mean a hole in the universe or in DataFeeder.
+- **`not_triggered` and `no_data`.** `not_triggered` = the entry limit was never reached (that is information about the plan's realism, not a loss). `no_data` = no bars for a name or day, counted and never dropped silently; many of them, or "no_data symbols (no bars up to the trial window end)", mean a hole in the universe or in DataFeeder.
 - **Trial count.** The header prints how many predictor/parameter combinations were ever run. Try 50 variants and the best of them looks good by luck. A headline from many trials must be discounted accordingly.
 - **Survivorship and other weaknesses** are printed at the end of every report ("known weaknesses"): restated bars and splits not reproduced, price-only (no news in replay), plain-list universe unless it includes names that left. The footer says it plainly: a replay is a research hint, never evidence for going live.
 - **Calibration** is skipped unless predictions state a `confidence` and bins are configured; the shipped predictors state none.
@@ -178,7 +179,7 @@ The advantage is not a clever predictor. It is knowing, with discipline, what do
 
 1. **Use `null_random` as the bar.** Always replay it on the same universe, dates and plan, and read "excess vs base rate". If your rule does not beat random entries with the same stop and target, it has no edge, whatever its hit rate.
 2. **Never trust a result without its trial count and interval.** Read the header trial count and the Wilson interval first. Resist running one more variant; each run is logged and raises the bar. Decide the grid before you run it.
-3. **Keep the holdout sealed until a final decision.** Tune on walk-forward only. Open the holdout once per version, after freezing parameters; if it disappoints, treat the idea as failed, not as a reason to tune again (a new version needs a new window).
+3. **Keep the holdout sealed until a final decision.** Tune on walk-forward only. Open the holdout once per predictor code hash + params hash, after freezing parameters; if it disappoints, treat the idea as failed, not as a reason to tune again (any code or params change is a new predictor and needs a new window).
 4. **Live-forward is the only evidence.** A replay can only reject ideas or suggest them. Whatever passes replay still has to survive months of `live_forward` filing, where the server stamps the time and nobody can backdate.
 5. **Compare the LLM against `rule_v0`.** An LLM earns trust only by beating the plain rule forward on the same universe and window ("no better than the rule" is a valid, recorded result). Do not replay an LLM over the past as evidence: it knows what followed.
 6. **Count each thesis once.** Hit rates use one version per lineage; do not read per-version numbers as independent evidence (rounds of Counsel multiply one idea). Group by `origin` (analyst vs user) to see who adds value: your own ideas included.
@@ -195,6 +196,12 @@ The advantage is not a clever predictor. It is knowing, with discipline, what do
 - `PASS` on a gate criterion is not an instruction to trade, and `INSUFFICIENT DATA` is never a pass.
 - Do not conclude anything from the benchmark comparison alone if the benchmark has gaps ("n ... without benchmark bars" in the report).
 
+### 4a. Held verdicts, the client clock, absent provenance (decided 2026-11-18, migration 0021)
+
+- **Held verdict.** A Counsel verdict that reaches the Registrar before its thesis version is filed is `held`. It stays held: a later ingest, even of the freeze, never applies it, and nothing expires it. Only a person releases it, at a terminal (a pipe, cron or agent session is refused), and the database enforces it: only the `registrar_release` role (`REGISTRAR_RELEASE_DSN`; migration 0022) can insert the release and the verdict's `applied` event, `registrar_app` (filing ingest) cannot, and `doctor` checks both (WARN while the role or DSN is not set up, FAIL if the barrier is weakened): `registrar gate release --instance ID --filing OUTBOX_ID --by "Your Name" --reason "why"`. `--by` and `--reason` are required; the server stamps when; the OS user is logged too. The release is an append-only row (`registrar.filing_releases`); the verdict is applied then, and the next `filing ingest` of that row returns its receipt. Releasing is refused while the version is still not filed, twice, or for anything that is not a held verdict. `gate check` lists every held verdict as `HELD, not released` or `released by NAME at TIME: reason`; a held verdict is in no count. `filing status` and `doctor` keep listing unreleased ones.
+- **`client_received_at`** (was `received_at`) is the ingesting process's own clock, kept for audit as an unverified client claim. No cut, grade, count or ordering reads it: `live_forward` (version filed no later than the decision cutoff), `min_forward_weeks` and the late/not-live split all use the server-stamped `ingest_time`. `late_filed` and `lag_seconds` are derived from the claim and are informational only.
+- **Provenance the bundle cannot carry** (analyst model, vendor, prompt version, predictor code hash) stays rule `none`: never guessed or defaulted. Every `track-record` cohort has a `provenance` block with present/absent counts per field and whether the format can carry it at all; `gate check` prints the same over the in-scope lineages; `thesis list` prints `provenance=absent` or the fields present. To restrict the live record to theses that have a field: `registrar track-record --has-provenance lens_name` (repeatable; all must be present; a field the format cannot carry selects nothing; replay cohorts are left out when it is used). `predictor report` is not changed by this.
+
 ## 5. Limits and what is not verified
 
 - **No run on real data has happened.** Everything was tested with fixtures and a local test database. First contact with real DataFeeder bars may expose problems (missing history, split handling, speed).
@@ -204,7 +211,7 @@ The advantage is not a clever predictor. It is knowing, with discipline, what do
 - **Survivorship:** a plain ticker list of names that exist today flatters any long rule. Add delisted names with `valid_from` and `valid_to` dates; where DataFeeder has no bars for them the row is `no_data` and counted.
 - **Free delayed data** (about 15 minutes): fine for daily-bar research, not execution-grade. Costs are your stated slippage and commission, not measured fills.
 - **Provenance gap with Analysts:** the plan wants model, vendor, prompt version, lens and predictor code hash on every thesis. Format `analysts-outbox/1` carries only the lens name and version (optional) on a thesis, plus Counsel's model and vendor on the verdict. Requiring other fields refuses every thesis until Analysts adds them. Nothing was invented.
-- **Known open design items:** (a) the sealed holdout is opened once per predictor version, not per code hash, so changed code under the same version string reuses the opened window; bump the version string whenever you change code or logic; (b) a verdict held because its version is not filed yet cannot be refused later; (c) `received_at` (the filing time used to separate live from late-filed lineages) is supplied by the client, not by the server, unlike `ingest_time`.
+- **Known open design items:** (a) CLOSED 2026-11-18: the holdout is opened once per (predictor, version, code hash, params hash); rows opened under the old version-keyed scheme (migration 0020) keep NULL hashes and open nothing; (b) CLOSED 2026-11-18: a held verdict now stays held until a human releases it (section 4a); (c) CLOSED 2026-11-18: `received_at` is stored as `client_received_at`, an unverified client claim (section 4a).
 - **Not built:** real-order reporting (`decide`, `report-*`), `missing`, scorecard and by-origin reports, export, REST/MCP, EventHub alerts, `predictor run` (the daily live predictor). The CLI lists exactly the commands in this page.
 - Real trading (the engine in `~/agentic_trading`) stays frozen until a gate you set passes and you decide.
 
@@ -219,7 +226,7 @@ The advantage is not a clever predictor. It is knowing, with discipline, what do
 | `FAIL: PitError: cannot read the DataFeeder token file` | No token at `~/.registrar/secrets/datafeeder.token`. Issue one with the DataFeeder CLI or set `DATAFEEDER_TOKEN_FILE`. |
 | `PitError: DataFeeder unreachable` or `HTTP 401` | DataFeeder is not running on port 8703 (set `DATAFEEDER_URL` if elsewhere), or the token is wrong or revoked. |
 | `FAIL: no sealed holdout defined` | Add `holdout.start` and `holdout.end` to the config. |
-| `HoldoutSealed` | A query touches the sealed window. Only `predictor holdout open --predictor ID --reason TEXT` lifts it, once per version. |
+| `HoldoutSealed` | A query touches the sealed window. Only `predictor holdout open --predictor ID --reason TEXT` lifts it, once per code+params hash (`--config` supplies the params). |
 | `HoldoutAlreadyOpened` | Already opened for that predictor version; use a new version and a new window. |
 | `holdout open needs --reason` (exit 2) | Pass `--reason "text"`. |
 | `report.min_sample is required` | Add `report.min_sample` to the config; there is no default. |

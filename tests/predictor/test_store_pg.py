@@ -45,17 +45,20 @@ def test_replay_mode_only_historic_in_predictor_schema(pg):
                       "'2019-01-01','2019-02-01')")
 
 
-def test_holdout_once_per_version_and_window_immutable(pg):
+def test_holdout_once_per_code_params_hash_and_window_immutable(pg):
     s = PgStore(pg["PREDICTOR"])
     s.ensure_holdout(date(2025, 1, 1), date(2025, 12, 31))
     s.ensure_holdout(date(2025, 1, 1), date(2025, 12, 31))
     with pytest.raises(ValueError):
         s.ensure_holdout(date(2025, 2, 1), date(2025, 12, 31))
-    assert not s.holdout_opened("zz", "1")
-    s.open_holdout("zz", "1", "why", "tester")
-    assert s.holdout_opened("zz", "1")
+    assert not s.holdout_opened("zz", "1", "c1", "p1")
+    s.open_holdout("zz", "1", "c1", "p1", "why", "tester")
+    assert s.holdout_opened("zz", "1", "c1", "p1")
+    assert not s.holdout_opened("zz", "1", "c2", "p1") and not s.holdout_opened("zz", "1", "c1", "p2")
     with pytest.raises(HoldoutAlreadyOpened):
-        s.open_holdout("zz", "1", "again", "tester")
+        s.open_holdout("zz", "1", "c1", "p1", "again", "tester")
+    s.open_holdout("zz", "1", "c2", "p1", "new code", "tester")
+    assert [r["code_hash"] for r in s.holdout_log()] == ["c1", "c2"]
     with connect(pg["PREDICTOR"]) as c:
         with pytest.raises(psycopg.Error):
             c.execute("DELETE FROM predictor.holdout_log")
@@ -65,3 +68,11 @@ def test_predictor_app_cannot_write_registrar_schema(pg):
     with connect(pg["PREDICTOR"]) as c:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             c.execute("INSERT INTO registrar.job_runs (job,started_at,finished_at,status) VALUES ('x',now(),now(),'ok')")
+
+
+def test_legacy_version_keyed_rows_do_not_open_anything(pg):
+    s = PgStore(pg["PREDICTOR"])
+    with connect(pg["PREDICTOR"]) as c:
+        c.execute("INSERT INTO predictor.holdout_log (predictor_id, version, reason, opened_by) VALUES ('ll','1','old','me')")
+    assert not s.holdout_opened("ll", "1", "c1", "p1")
+    assert [r["code_hash"] for r in s.holdout_log() if r["predictor_id"] == "ll"] == [None]

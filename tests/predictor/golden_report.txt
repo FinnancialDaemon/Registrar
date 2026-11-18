@@ -2,7 +2,7 @@ PREDICTOR REPORT   mode: historic_approx (never counted in the live record; neve
 trials logged: 3 total (null_random 0.1: 1, rule_v0 0.1: 2); selection among many trials inflates any headline below
 min_sample=4  benchmark=SPY
 cost model (returns are net, per equal notional): rule_version=rv-ex-1 slippage_bps=5 commission_per_order=0 notional=1000
-sealed holdout: rows touching it are withheld per predictor version unless `predictor holdout open` was run
+sealed holdout: rows touching it are withheld per predictor code+params hash unless `predictor holdout open` was run for that hash
 
 == null_random 0.1  source=replay  replay_mode=historic_approx  params=nnnn  trials(predictor)=1
    lineages (counted once): 5   status: closed 5   graded n=5 (hit 2, miss 3)
@@ -15,7 +15,7 @@ sealed holdout: rows touching it are withheld per predictor version unless `pred
 
 == rule_v0 0.1  source=replay  replay_mode=historic_approx  params=aaaa  trials(predictor)=2
    lineages (counted once): 6   status: closed 4, not_triggered 1, no_data 1   graded n=4 (hit 3, miss 1)
-   not_triggered: 1   no_data: 1   no_data symbols (no bars at all): ZZZ
+   not_triggered: 1   no_data: 1   no_data symbols (no bars up to the trial window end): ZZZ
    hit rate 75.00%  Wilson 95% [30.06%, 95.44%]  n=4
    expectancy 1.00% per trade   max drawdown 3.00 pct points   holding days mean 1.25 median 1.00
    excess vs benchmark SPY: mean -0.71% n=4  95% [-3.63, 2.20]

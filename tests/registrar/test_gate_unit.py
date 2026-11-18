@@ -68,7 +68,7 @@ def test_max_drawdown_hand_computed():
 
 
 def row(i, label="hit", ret=1, ex=1, live=True, weeks_ago=30, origin="analyst", exit_offset=0):
-    return {"lineage_id": i, "origin": origin, "label": label, "live_forward": live, "received_at": NOW - timedelta(weeks=weeks_ago),
+    return {"lineage_id": i, "origin": origin, "label": label, "live_forward": live, "filed_at": NOW - timedelta(weeks=weeks_ago),
             "trade_ret_pct": None if ret is None else Decimal(ret), "excess_after_costs_pct": None if ex is None else Decimal(ex),
             "exit_date": date(2027, 1, 1) + timedelta(days=i + exit_offset)}
 

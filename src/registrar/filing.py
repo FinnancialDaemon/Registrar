@@ -6,7 +6,11 @@ Rules kept here:
   * idempotent by (instance_id, outbox id); a replay with the same row hash is `duplicate` (same receipt), another hash is `conflict`;
   * any tamper (envelope, hash, conflict, origin change, analysis_request, look-ahead...) refuses the WHOLE bundle: the work
     is one database transaction that is rolled back, nothing is archived;
-  * a verdict whose version is not filed yet is `held` and applied later (a filing_event, never an update);
+  * a verdict whose version is not filed yet is `held`. It STAYS held: it is applied only when a human releases it (`registrar gate
+    release`: who, when and why in registrar.filing_releases; see gate.release), never by a later ingest, never by time (a
+    filing_event 'applied', never an update);
+  * `client_received_at` is the ingesting process's clock: an unverified claim kept for audit, never used for a cut, a grade or an
+    ordering (only the server-stamped ingest_time is);
   * append-only: this module only INSERTs; evidence quotes are stripped before anything is stored and survive only in the archive;
   * it reads bundle bytes only.
 """
@@ -25,6 +29,7 @@ from . import clock, config, provenance
 from .bundle import BundleRefused, Row
 
 LOCK_KEY = 7_352_004  # advisory lock: one ingest at a time
+HELD_REASON = "held until a human releases it (`registrar gate release`): never applied automatically"
 
 
 def registrar_ref(instance_id: str, outbox_id: int, row_hash: str) -> str:
@@ -61,7 +66,6 @@ def ingest(dsn: str, data: bytes, *, home: Path | None = None) -> IngestResult:
         try:
             for row in b.rows:
                 _process(conn, b, row, now, policy, res)
-            _retry_held(conn, b, now, res, {r.id for r in b.rows})
             res.archive = _archive(b, home)
         except BundleRefused:
             conn.rollback()
@@ -104,7 +108,7 @@ def _process(conn, b: B.Bundle, row: Row, now: datetime, policy: dict, res: Inge
         if old_hash != row.row_hash:
             raise BundleRefused(f"conflict: filing {row.id} of {inst} was filed with another hash (tamper or a changed replay)", row.id)
         if _status(conn, fid, base) == "held":
-            _apply_held(conn, fid, row.id, row.thesis_id, row.payload, inst, now, res, row_hash=row.row_hash, in_bundle=True)
+            res.held.append((row.id, HELD_REASON))      # no automatic apply, not even when the freeze has arrived since
         else:
             res.duplicate.append(row.id)
             res.receipts.append({"filing_id": row.id, "registrar_ref": registrar_ref(inst, row.id, row.row_hash)})
@@ -122,7 +126,7 @@ def _insert_filing(conn, b, row: Row, now, status="applied", reason=None):
     if row.kind == "frozen_thesis":
         payload = {**payload, "content": B.strip_quotes(payload["content"])}
     return conn.execute(
-        "INSERT INTO registrar.filings (instance_id, outbox_id, bundle_sha256, payload, kind, source_thesis_id, row_hash, row_at, received_at, status, reason) "
+        "INSERT INTO registrar.filings (instance_id, outbox_id, bundle_sha256, payload, kind, source_thesis_id, row_hash, row_at, client_received_at, status, reason) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
         (b.instance_id, row.id, b.bundle_sha256, Jsonb(payload), row.kind, row.thesis_id, row.row_hash, row.at, now, status, reason)).fetchone()[0]
 
@@ -158,7 +162,7 @@ def _frozen(conn, b, row: Row, now, policy, res):
     vid = conn.execute(
         "INSERT INTO registrar.thesis_versions (lineage_id, version, filing_id, frozen_at, as_of, content_hash, subject, instrument, direction, benchmark, "
         "horizon_sessions, success_json, plan_json, confidence, edge_assessment, trigger_kind, trigger_ref, lens_name, lens_version, data_quality_json, "
-        "claim, invalidation, rationale, risks_json, content_json, shadow_track_sent, received_at, lag_seconds, late_filed) "
+        "claim, invalidation, rationale, risks_json, content_json, shadow_track_sent, client_received_at, lag_seconds, late_filed) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
         (lid, f["version"], fid, f["frozen_at"], f["as_of"], f["content_hash"], f["subject"], f["instrument"], f["direction"], f["benchmark"],
          f["horizon_sessions"], Jsonb(f["success"]), Jsonb(f["plan"]), f["confidence"], f["edge_assessment"], f["trigger_kind"], f["trigger_ref"],
@@ -218,7 +222,7 @@ def _write_verdict(conn, inst, fid, outbox_id, fields, v):
 def _verdict(conn, b, row: Row, now, res):
     fields, v = _verdict_checks(conn, b.instance_id, row.id, row.thesis_id, row, now)
     if v is None:
-        reason = f"version {fields['version']} of thesis {row.thesis_id} is not filed yet"
+        reason = f"version {fields['version']} of thesis {row.thesis_id} is not filed yet; {HELD_REASON}"
         _insert_filing(conn, b, row, now, "held", reason)
         res.held.append((row.id, reason))
         return
@@ -227,28 +231,17 @@ def _verdict(conn, b, row: Row, now, res):
     _applied(res, b, row)
 
 
-def _apply_held(conn, fid, outbox_id, thesis_id, payload, inst, now, res, *, row_hash, in_bundle):
+def _apply_held(conn, fid, outbox_id, thesis_id, payload, inst, now, res, *, row_hash, reason="released by a human"):
+    """Apply a held verdict. Called ONLY from gate.release (a logged human action); the ingest path never calls it."""
     row = Row(outbox_id, thesis_id, "counsel_verdict", payload, B.parse_time(payload["at"], "at"), row_hash)
     fields, v = _verdict_checks(conn, inst, outbox_id, thesis_id, row, now)
     if v is None:
-        if in_bundle:
-            res.held.append((outbox_id, f"version {fields['version']} of thesis {thesis_id} is still not filed"))
-        return
+        return False
     _write_verdict(conn, inst, fid, outbox_id, fields, v)
-    conn.execute("INSERT INTO registrar.filing_events (filing_id, at, status, reason) VALUES (%s,%s,'applied',%s)", (fid, now, "version filed"))
+    conn.execute("INSERT INTO registrar.filing_events (filing_id, at, status, reason) VALUES (%s,%s,'applied',%s)", (fid, now, reason))
     res.applied.append(outbox_id)
     res.receipts.append({"filing_id": outbox_id, "registrar_ref": registrar_ref(inst, outbox_id, row_hash)})
-
-
-def _retry_held(conn, b, now, res, in_bundle_ids):
-    """Held rows that are not in this bundle: apply them if their freeze arrived now."""
-    rows = conn.execute("SELECT f.id, f.outbox_id, f.source_thesis_id, f.payload, f.row_hash FROM registrar.filings f "
-                        "WHERE f.instance_id = %s AND f.status = 'held' AND f.kind = 'counsel_verdict' "
-                        "AND NOT EXISTS (SELECT 1 FROM registrar.filing_events e WHERE e.filing_id = f.id) ORDER BY f.outbox_id", (b.instance_id,)).fetchall()
-    for fid, oid, tid, payload, rh in rows:
-        if oid in in_bundle_ids:
-            continue
-        _apply_held(conn, fid, oid, tid, payload, b.instance_id, now, res, row_hash=rh, in_bundle=False)
+    return True
 
 
 def _lifecycle(conn, b, row: Row, res):

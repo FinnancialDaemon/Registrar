@@ -1,5 +1,5 @@
 """Trial log, splits, holdout log, predictions. MemoryStore (tests, dry runs) and PgStore (predictor_app role) share one API."""
-from datetime import date
+from datetime import date, datetime, timezone
 
 
 class HoldoutAlreadyOpened(Exception):
@@ -11,6 +11,8 @@ def _check_reason(reason: str):
         raise ValueError("a reason is required")
 
 
+_ALREADY = ("the holdout was already opened for {pid} {version} code {c} params {p}; changed code or params "
+            "is a new predictor and needs a new window")
 REPORT_SOURCES = {"replay": "replay", "walkforward_test": "walkforward_oos"}   # train-window runs never enter a report
 
 
@@ -54,14 +56,17 @@ class MemoryStore:
     def holdout(self):
         return self._holdout
 
-    def holdout_opened(self, pid: str, version: str) -> bool:
-        return any(l["predictor_id"] == pid and l["version"] == version for l in self._log)
+    def holdout_opened(self, pid: str, version: str, code_hash: str, params_hash: str) -> bool:
+        return any((l["predictor_id"], l["version"], l["code_hash"], l["params_hash"]) == (pid, version, code_hash, params_hash)
+                   for l in self._log)
 
-    def open_holdout(self, pid: str, version: str, reason: str, who: str) -> None:
+    def open_holdout(self, pid: str, version: str, code_hash: str, params_hash: str, reason: str, who: str) -> None:
         _check_reason(reason)
-        if self.holdout_opened(pid, version):
-            raise HoldoutAlreadyOpened(f"the holdout was already opened for {pid} {version}; a new version needs a new window")
-        self._log.append({"predictor_id": pid, "version": version, "reason": reason.strip(), "opened_by": who})
+        if self.holdout_opened(pid, version, code_hash, params_hash):
+            raise HoldoutAlreadyOpened(_ALREADY.format(pid=pid, version=version, c=code_hash[:10], p=params_hash[:10]))
+        self._log.append({"id": len(self._log) + 1, "predictor_id": pid, "version": version, "code_hash": code_hash,
+                          "params_hash": params_hash, "reason": reason.strip(), "opened_by": who,
+                          "ingest_time": datetime.now(timezone.utc)})
 
     def holdout_log(self) -> list[dict]:
         return list(self._log)
@@ -113,7 +118,7 @@ class PgStore:
     def report_predictions(self) -> list[dict]:
         with self._c() as c:
             rows = c.execute(
-                "SELECT p.run_id, r.kind, p.predictor_id, p.version, p.params_hash, p.symbol, p.event_time, p.replay_mode,"
+                "SELECT p.run_id, r.kind, p.predictor_id, p.version, p.params_hash, p.code_hash, p.symbol, p.event_time, p.replay_mode,"
                 " p.thesis, p.outcome FROM predictor.predictions p JOIN predictor.runs r ON r.id = p.run_id"
                 " WHERE r.kind = ANY(%s) ORDER BY p.run_id, p.id", (list(REPORT_SOURCES),)).fetchall()
         return [{**{k: v for k, v in r.items() if k != "kind"}, "event_time": r["event_time"].isoformat(),
@@ -142,27 +147,30 @@ class PgStore:
             h = self.holdout()
             raise ValueError(f"a sealed holdout {h[0]}..{h[1]} already exists and is immutable")
 
-    def holdout_opened(self, pid: str, version: str) -> bool:
-        with self._c() as c:
-            return c.execute("SELECT 1 FROM predictor.holdout_log WHERE predictor_id=%s AND version=%s",
-                             (pid, version)).fetchone() is not None
+    def holdout_opened(self, pid: str, version: str, code_hash: str, params_hash: str) -> bool:
+        with self._c() as c:   # legacy version-keyed rows have NULL hashes and never match
+            return c.execute("SELECT 1 FROM predictor.holdout_log WHERE predictor_id=%s AND version=%s AND code_hash=%s"
+                             " AND params_hash=%s", (pid, version, code_hash, params_hash)).fetchone() is not None
 
-    def open_holdout(self, pid: str, version: str, reason: str, who: str) -> None:
+    def open_holdout(self, pid: str, version: str, code_hash: str, params_hash: str, reason: str, who: str) -> None:
         import psycopg
         _check_reason(reason)
         try:
             with self._c() as c:
-                c.execute("INSERT INTO predictor.holdout_log (predictor_id, version, reason, opened_by) VALUES (%s,%s,%s,%s)",
-                          (pid, version, reason.strip(), who))
+                c.execute("INSERT INTO predictor.holdout_log (predictor_id, version, code_hash, params_hash, reason,"
+                          " opened_by) VALUES (%s,%s,%s,%s,%s,%s)", (pid, version, code_hash, params_hash, reason.strip(), who))
         except psycopg.errors.UniqueViolation:
-            raise HoldoutAlreadyOpened(f"the holdout was already opened for {pid} {version}; a new version needs a new window") from None
+            raise HoldoutAlreadyOpened(_ALREADY.format(pid=pid, version=version, c=code_hash[:10], p=params_hash[:10])) from None
 
     def holdout_log(self) -> list[dict]:
         with self._c() as c:
             return c.execute("SELECT * FROM predictor.holdout_log ORDER BY id").fetchall()
 
 
-def make_seal(store, pid: str, version: str):
+def make_seal(store, pid: str, version: str, code_hash: str, params_hash: str):
+    """opened only when THIS code and params hash was opened (a pass that has no single params hash passes None: sealed)."""
     from .holdout import Seal
     h = store.holdout()
-    return Seal(h[0], h[1], store.holdout_opened(pid, version)) if h else None
+    if not h:
+        return None
+    return Seal(h[0], h[1], bool(params_hash) and store.holdout_opened(pid, version, code_hash, params_hash))

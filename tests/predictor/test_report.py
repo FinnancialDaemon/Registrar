@@ -14,14 +14,14 @@ Z = 1.959964
 
 
 def P(pid, sym, day, ret, label, *, status="closed", entry=None, exit_=None, version="0.1", ph="aaaa", source="replay",
-      run_id=1, conf=None):
+      run_id=1, conf=None, ch="c1"):
     o = {"status": status, "label": label, "trade_ret_pct": ret, "rule_version": "rv-ex-1", "bars_asof": exit_ or day,
          "entry": {"date": entry or day, "session": 0} if status in ("closed", "open") else None,
          "exit": {"date": exit_ or day, "session": 2} if status == "closed" else None}
     th = {"symbol": sym}
     if conf is not None:
         th["confidence"] = conf
-    return {"predictor_id": pid, "version": version, "params_hash": ph, "symbol": sym, "event_time": day,
+    return {"predictor_id": pid, "version": version, "params_hash": ph, "code_hash": ch, "symbol": sym, "event_time": day,
             "replay_mode": "historic_approx", "source": source, "run_id": run_id, "outcome": o, "thesis": th}
 
 
@@ -125,6 +125,21 @@ def test_no_data_symbols_from_trials():
     assert cohort(build(RULE + NULL), "rule_v0")["no_data_symbols"] == ["ZZZ"]
 
 
+def test_no_data_symbols_scoped_to_cohort_and_last_fold():
+    def T(kind, end, syms):
+        return {"predictor_id": "rule_v0", "version": "0.1", "params_hash": "aaaa", "universe_hash": "u1", "kind": kind,
+                "window_end": end, "result": {"counts": {"no_data_symbols": syms}}}
+    trials = [T("replay", "2024-12-31", ["SKHY"]), T("walkforward_test", "2019-12-31", ["ARM", "ZZZ"]),
+              T("walkforward_test", "2024-12-31", ["SKHY", "ARM"])]
+    rep = build(RULE + NULL, trials=trials)
+    assert cohort(rep, "rule_v0")["no_data_symbols"] == ["SKHY"]
+    wf = [dict(p, source="walkforward_oos") for p in RULE]
+    rep = R.build_report(wf, min_sample=3, trials=trials)
+    assert cohort(rep, "rule_v0")["no_data_symbols"] == ["ARM", "SKHY"]  # ZZZ (earlier fold) not listed
+    wf2 = wf + [P("rule_v0", "ARM", "2019-03-08", "1.0", "hit", source="walkforward_oos")]
+    assert "ARM" not in cohort(R.build_report(wf2, min_sample=3, trials=trials), "rule_v0")["no_data_symbols"]
+
+
 def test_suppression_below_min_sample_prints_counts_only():
     rep = build(RULE + NULL, min_sample=5)
     c = cohort(rep, "rule_v0")
@@ -199,7 +214,7 @@ def test_sealed_holdout_rows_are_withheld_unless_opened():
     c = cohort(rep, "rule_v0")
     assert c["n_lineages"] == 1     # only AAA starts and ends before 03-06; BBB exits on 03-06, the rest are inside
     assert "withheld" in R.render_text(rep)
-    rep2 = build(RULE + NULL, holdout=seal, opened={("rule_v0", "0.1")})
+    rep2 = build(RULE + NULL, holdout=seal, opened={("rule_v0", "0.1", "c1", "aaaa")})
     assert cohort(rep2, "rule_v0")["n_lineages"] == 6
     assert cohort(rep2, "null_random")["n_lineages"] == 1      # null not opened: its own holdout rows stay hidden
 
@@ -238,3 +253,13 @@ def test_deterministic_and_golden():
     b = R.render_text(build(list(reversed(RULE + NULL))))
     assert a == b
     assert a == GOLDEN.read_text()
+
+
+def test_opening_is_per_code_hash_and_params_hash_not_per_version():
+    seal = {"start": date(2019, 3, 6), "end": date(2019, 12, 31)}
+    other_code = [{**p, "code_hash": "c2"} for p in RULE]
+    other_params = [{**p, "params_hash": "bbbb"} for p in RULE]
+    opened = {("rule_v0", "0.1", "c1", "aaaa")}
+    assert cohort(build(RULE, holdout=seal, opened=opened), "rule_v0")["n_lineages"] == 6
+    assert cohort(build(other_code, holdout=seal, opened=opened), "rule_v0")["n_lineages"] == 1   # same version, new code
+    assert cohort(build(other_params, holdout=seal, opened=opened), "rule_v0")["n_lineages"] == 1  # same version, new params

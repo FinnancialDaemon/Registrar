@@ -106,3 +106,16 @@ def add_rules(dsn, provenance_required=None, note="test example, not a recommend
     params = {**GOOD_RULES, **extra}
     params["provenance_required"] = PROV_OFF if provenance_required is None else provenance_required
     return rules.add(dsn, params, note=note)
+
+
+def backdate_ingest(owner_dsn, instance_id, at):
+    """TEST ONLY, test database only: the server stamps ingest_time (a client cannot), and the fixtures are dated in the past, so a
+    test that needs 'filed before the decision cutoff' moves the stamp as the table owner, then restores the guards."""
+    import psycopg
+    with psycopg.connect(owner_dsn, autocommit=True) as c:
+        c.execute("ALTER TABLE registrar.thesis_versions DISABLE TRIGGER USER")
+        try:
+            c.execute("UPDATE registrar.thesis_versions SET ingest_time = %s WHERE lineage_id IN (SELECT id FROM registrar.lineages WHERE instance_id = %s)",
+                      (at, instance_id))
+        finally:
+            c.execute("ALTER TABLE registrar.thesis_versions ENABLE TRIGGER USER")

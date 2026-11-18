@@ -1,5 +1,5 @@
-"""Shared fixtures. Postgres tests need the registrar_test database and the four roles (scripts/create_pg_role.sql);
-their DSNs come from REGISTRAR_TEST_{OWNER,APP,RO,PREDICTOR}_DSN, or from ~/.config/registrar/test.env (outside the
+"""Shared fixtures. Postgres tests need the registrar_test database and the five roles (scripts/create_pg_role.sql);
+their DSNs come from REGISTRAR_TEST_{OWNER,APP,RO,PREDICTOR,RELEASE}_DSN, or from ~/.config/registrar/test.env (outside the
 repo). Without them the `postgres` tests skip, and a skipped run does NOT verify the append-only claim."""
 import os
 import socket
@@ -9,7 +9,7 @@ import pytest
 
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 ENV_FILE = Path(os.environ.get("REGISTRAR_TEST_ENV", "~/.config/registrar/test.env")).expanduser()
-KEYS = ("OWNER", "APP", "RO", "PREDICTOR")
+KEYS = ("OWNER", "APP", "RO", "PREDICTOR", "RELEASE")
 
 
 def _load():
@@ -28,7 +28,7 @@ TEST_DSNS = _load()
 
 def pg_skip_reason():
     if not all(TEST_DSNS.values()):
-        return "set REGISTRAR_TEST_{OWNER,APP,RO,PREDICTOR}_DSN (or ~/.config/registrar/test.env) to run Postgres tests"
+        return "set REGISTRAR_TEST_{OWNER,APP,RO,PREDICTOR,RELEASE}_DSN (or ~/.config/registrar/test.env) to run Postgres tests"
     try:
         import psycopg
 
@@ -54,7 +54,7 @@ def temp_home(tmp_path, monkeypatch):
     home = tmp_path / "registrar_home"
     home.mkdir()
     monkeypatch.setenv("REGISTRAR_HOME", str(home))
-    for var in ("REGISTRAR_DSN", "REGISTRAR_OWNER_DSN", "REGISTRAR_RO_DSN", "REGISTRAR_PREDICTOR_DSN"):
+    for var in ("REGISTRAR_DSN", "REGISTRAR_OWNER_DSN", "REGISTRAR_RO_DSN", "REGISTRAR_PREDICTOR_DSN", "REGISTRAR_RELEASE_DSN"):
         monkeypatch.delenv(var, raising=False)
     return home
 

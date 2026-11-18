@@ -68,9 +68,47 @@ def _checks(c, who: str) -> list[Result]:
                else Result("OK", "append-only", f"{len(tables)} registrar tables: triggers present, no UPDATE/DELETE/TRUNCATE for {who}"))
     if c.execute("SELECT has_schema_privilege(current_user, 'predictor', 'CREATE')").fetchone()[0]:
         out.append(Result("FAIL", "privileges", f"{who} can create in schema predictor"))
+    if c.execute("SELECT to_regclass('registrar.filing_releases')").fetchone()[0]:
+        out += check_release(c, who)
     if c.execute("SELECT to_regclass('registrar.sim_orders')").fetchone()[0]:
         out += [check_sim_orders(c), check_quote_free(c), check_archive(c), check_lineages(c), check_rules(c)]
     return out
+
+
+RELEASE_ROLE = "registrar_release"
+RELEASE_ONLY = ("filing_releases", "filing_events")                       # writes that apply a held verdict: the release role alone
+RELEASE_MAY_INSERT = {"filing_releases", "filing_events", "counsel_verdicts"}
+
+
+def check_release(c, who: str) -> list[Result]:
+    """The release barrier: the app role cannot insert the release-only tables; the release role exists and holds only what it needs.
+    A missing role or DSN is a WARN (not set up yet); a weakened barrier is a FAIL."""
+    out: list[Result] = []
+    bad = [t for t in RELEASE_ONLY if c.execute("SELECT has_table_privilege(current_user, %s, 'INSERT')", (f"registrar.{t}",)).fetchone()[0]]
+    out.append(Result("FAIL", "release barrier", f"{who} can INSERT into {', '.join(bad)}: the filing path could release a held verdict")
+               if bad else Result("OK", "release barrier", f"{who} cannot INSERT into {', '.join(RELEASE_ONLY)}"))
+    role = c.execute("SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname = %s",
+                     (RELEASE_ROLE,)).fetchone()
+    if role is None:
+        return out + [Result("WARN", "release role", f"role {RELEASE_ROLE} does not exist: run scripts/create_pg_role.sql, set REGISTRAR_RELEASE_DSN (`gate release` needs it)")]
+    problems = ["has a superuser-class attribute"] if role[0] else []
+    tables = [r[0] for r in c.execute("SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                                      "WHERE n.nspname = 'registrar' AND c.relkind IN ('r','p')")]
+    for t in tables:
+        for priv in ("UPDATE", "DELETE", "TRUNCATE"):
+            if c.execute("SELECT has_table_privilege(%s, %s, %s)", (RELEASE_ROLE, t, priv)).fetchone()[0]:
+                problems.append(f"{t}: holds {priv}")
+        if t.split(".")[-1] not in RELEASE_MAY_INSERT and c.execute("SELECT has_table_privilege(%s, %s, 'INSERT')", (RELEASE_ROLE, t)).fetchone()[0]:
+            problems.append(f"{t}: holds INSERT")
+    if c.execute("SELECT has_schema_privilege(%s, 'predictor', 'USAGE')", (RELEASE_ROLE,)).fetchone()[0]:
+        problems.append("can use schema predictor")
+    if problems:
+        return out + [Result("FAIL", "release role", f"{RELEASE_ROLE}: " + "; ".join(problems))]
+    if not c.execute("SELECT has_table_privilege(%s, 'registrar.filing_releases', 'INSERT')", (RELEASE_ROLE,)).fetchone()[0]:
+        return out + [Result("WARN", "release role", f"{RELEASE_ROLE} cannot INSERT into filing_releases yet: re-run scripts/create_pg_role.sql (it grants once the schema exists)")]
+    if not config.dsn("release"):
+        return out + [Result("WARN", "release role", f"{RELEASE_ROLE} is set up, but REGISTRAR_RELEASE_DSN is not set: `gate release` will refuse")]
+    return out + [Result("OK", "release role", f"{RELEASE_ROLE} holds INSERT only on {', '.join(sorted(RELEASE_MAY_INSERT))}; no UPDATE/DELETE/TRUNCATE; REGISTRAR_RELEASE_DSN set")]
 
 
 def check_sim_orders(c) -> Result:
