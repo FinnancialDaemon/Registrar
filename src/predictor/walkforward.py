@@ -30,6 +30,11 @@ def add_months(d: date, m: int) -> date:
 
 
 def make_windows(start: date, end: date, train_months: int, test_months: int, step_months: int) -> list[Window]:
+    if min(train_months, test_months, step_months) < 1:
+        raise ValueError("train_months, test_months and step_months must be >= 1")
+    if step_months < test_months:
+        raise ValueError("step_months must be >= test_months: overlapping test windows would count the same "
+                         "out-of-sample days more than once in the score of record")
     out, k = [], 0
     while True:
         ts = add_months(start, k * step_months)

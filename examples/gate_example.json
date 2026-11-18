@@ -1,0 +1,16 @@
+{
+  "note": "EXAMPLE, NOT A RECOMMENDATION: the values the user named on 2026-11-17 (>=100 lineages, >=26 weeks, excess lower bound > 0, drawdown < 15, LLM beats rule_v0). z and min_n are placeholders. Replace every value with your own before `registrar gate set`.",
+  "scope": {"origins": ["analyst"]},
+  "criteria": [
+    {"id": "min_lineages", "type": "min_live_forward_lineages", "n": 100},
+    {"id": "forward_weeks", "type": "min_forward_weeks", "weeks": 26},
+    {"id": "excess_vs_benchmark", "type": "excess_lb_gt_benchmark", "gt": 0, "z": 1.96, "min_n": 30},
+    {"id": "excess_vs_base_rate", "type": "excess_lb_gt_base_rate", "gt": 0, "z": 1.96, "min_n": 30},
+    {"id": "max_drawdown", "type": "max_drawdown_lt", "pct": 15},
+    {"id": "llm_beats_rule_v0", "type": "llm_beats_rule_v0_forward"},
+    {"id": "role_separation", "type": "attestation", "statement": "Role separation by Unix users is implemented and tested"},
+    {"id": "alerts_reach_user", "type": "attestation", "statement": "Alerts reach the user"},
+    {"id": "two_vendor_run", "type": "attestation", "statement": "The two-vendor Counsel run is verified on the real hosts"},
+    {"id": "no_open_safety_defect", "type": "attestation", "statement": "No open safety defect"}
+  ]
+}

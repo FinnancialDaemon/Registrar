@@ -20,9 +20,12 @@ def D(x) -> Decimal:
     if isinstance(x, bool):
         raise LabellingError(f"not a number: {x!r}")
     try:
-        return Decimal(str(x))
+        v = Decimal(str(x))
     except Exception as exc:  # noqa: BLE001
         raise LabellingError(f"not a number: {x!r}") from exc
+    if not v.is_finite():
+        raise LabellingError(f"not a finite number: {x!r}")
+    return v
 
 
 def q6(x: Decimal | None) -> str | None:

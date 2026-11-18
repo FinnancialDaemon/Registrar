@@ -47,6 +47,12 @@ def simulate(*, bars, plan: dict, rule: Rule, direction: str, first_session: dat
         raise LabellingError("direction must be long or short")
     if success.metric not in ("return", "excess_return"):
         raise LabellingError("success.metric must be return or excess_return")
+    if rule.notional <= 0 or rule.slippage_bps < 0 or rule.commission_per_order < 0:
+        raise LabellingError("rule: notional must be > 0, slippage_bps and commission_per_order >= 0")
+    if success.window_sessions < 0 or any(int(k) < 0 for k in rule.track_sessions):
+        raise LabellingError("success.window_sessions and rule.track_sessions must be >= 0")
+    if any(D(s.ratio) <= 0 for s in splits):
+        raise LabellingError("split ratio must be > 0")
     with localcontext(CTX):
         return _run(bars, plan, rule, direction, first_session, ref_price, success, horizon_sessions,
                     benchmark_bars, splits, delisted, bars_asof)

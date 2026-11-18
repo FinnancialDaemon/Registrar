@@ -1,4 +1,4 @@
-"""predictor CLI: replay | walkforward | trials | holdout. Exit codes: 0 ok, 1 refused or failed, 2 usage.
+"""predictor CLI: replay | walkforward | report | trials | holdout. Exit codes: 0 ok, 1 refused or failed, 2 usage.
 All politics (rule costs, parameters, grid, window lengths, holdout dates, benchmark) come from the --config JSON file."""
 import argparse
 import getpass
@@ -12,7 +12,7 @@ from labelling import LabellingError, Rule
 from registrar import config as rconfig
 
 from . import pit
-from .holdout import HoldoutSealed
+from .holdout import HoldoutSealed, Seal
 from .registry import get
 from .replay import load_universe, replay
 from .store import HoldoutAlreadyOpened, PgStore, make_seal
@@ -40,6 +40,13 @@ def _parser():
             s.add_argument("--out")
         else:
             s.add_argument("--out")
+    r = sub.add_parser("report")
+    r.add_argument("--config", required=True)
+    r.add_argument("--predictor")
+    r.add_argument("--from", dest="start", type=date.fromisoformat)
+    r.add_argument("--to", dest="end", type=date.fromisoformat)
+    r.add_argument("--json", action="store_true")
+    r.add_argument("--out")
     t = sub.add_parser("trials")
     t.add_argument("action", choices=("list", "show"))
     t.add_argument("id", nargs="?", type=int)
@@ -74,6 +81,39 @@ def main(argv=None, *, store=None, fetch=None) -> int:
         return 1
 
 
+def _report(a, store, fetch) -> int:
+    """Read-only. min_sample, benchmark, costs, base-rate predictor and calibration bins come from the config."""
+    from . import report as rp
+    cfg = json.loads(Path(a.config).read_text())
+    rc = cfg.get("report") or {}
+    if rc.get("min_sample") is None:
+        raise ValueError("report.min_sample is required in the config (the user's politics; no default)")
+    preds = [p for p in store.report_predictions() if a.predictor in (None, p["predictor_id"])
+             and (a.start is None or p["event_time"] >= a.start.isoformat()) and (a.end is None or p["event_time"] <= a.end.isoformat())]
+    h = store.holdout()
+    holdout = {"start": h[0], "end": h[1]} if h else None
+    opened = {(p["predictor_id"], p["version"]) for p in preds if store.holdout_opened(p["predictor_id"], p["version"])}
+    vis = [p for p in preds if rp.visible(p, holdout, opened)]
+    bench, bars = cfg.get("benchmark"), None
+    if bench and vis:
+        need = max(max(str((p["outcome"].get(k) or {}).get("date") or p["event_time"]) for k in ("exit", "entry")) for p in vis)
+        everyone_open = all((p["predictor_id"], p["version"]) in opened for p in vis)
+        seal = Seal(h[0], h[1], everyone_open) if h else None
+        cap = date.fromisoformat(need)
+        if seal and seal.closed:
+            cap = min(cap, seal.last_open_day())
+        bars = pit.Source(fetch or pit.fetcher_from_env(), seal=seal).series(bench, cap)
+    rep = rp.build_report(preds, min_sample=rc["min_sample"], benchmark=bench, benchmark_bars=bars, trials=store.trials(),
+                          rule=cfg.get("rule"), holdout=holdout, opened=opened,
+                          base_rate_predictor=rc.get("base_rate_predictor", "null_random"),
+                          calibration_bins=rc.get("calibration_bins"))
+    text = rp.render_json(rep) if a.json else rp.render_text(rep)
+    if a.out:
+        Path(a.out).write_text(text)
+    print(text, end="")
+    return 0
+
+
 def _run(a, store, fetch) -> int:
     if a.cmd == "trials":
         if a.action == "list":
@@ -88,6 +128,8 @@ def _run(a, store, fetch) -> int:
                 return 1
             print(json.dumps(row, indent=1, default=str))
         return 0
+    if a.cmd == "report":
+        return _report(a, store, fetch)
     pred = get(a.predictor)
     if a.cmd == "holdout":
         ver = a.version or pred.version

@@ -91,7 +91,7 @@ def test_triggers_block_even_the_owner(pg, sql):
 
 def test_truncate_trigger_blocks_the_owner(pg):
     with connect(pg["OWNER"]) as owner, pytest.raises(errors.RaiseException, match="append-only"):
-        owner.execute("TRUNCATE registrar.filings")
+        owner.execute("TRUNCATE registrar.filings CASCADE")
 
 
 def test_job_runs_append_only_too(pg):

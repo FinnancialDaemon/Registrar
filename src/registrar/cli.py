@@ -1,32 +1,221 @@
-"""registrar CLI. S0: `migrate` (as registrar_owner) and `doctor`. Exit codes: 0 ok, 1 failed, 2 usage."""
-import sys
+"""registrar CLI. Exit codes: 0 ok, 1 failed or refused, 2 usage.
 
-from . import config, doctor
+  migrate | doctor
+  filing ingest --from PATH [--receipts-out PATH]    PATH = a bundle file or a directory of *.json bundles
+  filing status [--instance ID]
+  rules show [--all] | add --from FILE [--note TEXT]
+  thesis list [--instance ID] [--origin analyst|user] [--subject S]
+  track [--rule-version N] [--rerun] [--instance ID]    simulate every filed version; cron, after the close
+  label [--rule-version N] [--instance ID]               final labels into outcomes; cron, nightly
+`track` takes its prices from an injectable source (`main(argv, source=...)`); there is no write route for agents here."""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from . import bundle as B
+from . import clock, config, doctor, filing, gate, prices, rules, track
 from .migrate import migrate
 
 
-def main(argv: list[str] | None = None) -> int:
+class _Usage(Exception):
+    pass
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise _Usage(message)
+
+
+def _parser() -> _Parser:
+    p = _Parser(prog="registrar")
+    sub = p.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
+    sub.add_parser("doctor")
+    sub.add_parser("migrate")
+    f = sub.add_parser("filing").add_subparsers(dest="sub", required=True, parser_class=_Parser)
+    fi = f.add_parser("ingest")
+    fi.add_argument("--from", dest="src", required=True)
+    fi.add_argument("--receipts-out")
+    fs = f.add_parser("status")
+    fs.add_argument("--instance")
+    r = sub.add_parser("rules").add_subparsers(dest="sub", required=True, parser_class=_Parser)
+    rs = r.add_parser("show"); rs.add_argument("--all", action="store_true")
+    ra = r.add_parser("add"); ra.add_argument("--from", dest="src", required=True); ra.add_argument("--note", default="")
+    t = sub.add_parser("thesis").add_subparsers(dest="sub", required=True, parser_class=_Parser)
+    tl = t.add_parser("list")
+    tl.add_argument("--instance"); tl.add_argument("--origin", choices=["analyst", "user"]); tl.add_argument("--subject")
+    gate.add_parser(sub, _Parser)  # S6: gate set|show|attest|check
+    tr = sub.add_parser("track-record")  # S5: read-only, registrar_ro only, JSON out
+    tr.add_argument("--origin", choices=["analyst", "user"]); tr.add_argument("--instance"); tr.add_argument("--subject")
+    tr.add_argument("--rule-version", type=int); tr.add_argument("--replay-mode", choices=["live_forward", "historic_approx"])
+    tr.add_argument("--predictor"); tr.add_argument("--min-sample", type=int)
+    for name in ("track", "label"):
+        s = sub.add_parser(name)
+        s.add_argument("--rule-version", type=int); s.add_argument("--instance")
+        if name == "track":
+            s.add_argument("--rerun", action="store_true")
+    return p
+
+
+def _app_dsn() -> str:
+    d = config.dsn("app")
+    if not d:
+        raise RuntimeError("set REGISTRAR_DSN (registrar_app connection string): env or <home>/secrets/db.env")
+    return d
+
+
+def main(argv: list[str] | None = None, *, source=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    cmd = args[0] if args else ""
-    if cmd == "doctor":
+    try:
+        ns = _parser().parse_args(args)
+    except _Usage as e:
+        print(f"usage error: {e}\nusage: registrar migrate | doctor | filing ingest|status | rules show|add | thesis list | track | label", file=sys.stderr)
+        return 2
+    except SystemExit as e:  # -h
+        return int(e.code or 0)
+    try:
+        return _run(ns, source)
+    except (B.BundleRefused, gate.GateError, rules.RulesError, rules.NoRules, prices.PriceSourceError, RuntimeError, psycopg.Error, OSError, ValueError) as e:
+        print(f"FAIL: {e.__class__.__name__}: {e}")
+        return 1
+
+
+def _run(ns, source) -> int:
+    if ns.cmd == "doctor":
         results = doctor.run()
         for r in results:
             print(f"{r.status:4} {r.name}: {r.detail}")
         return 1 if any(r.status == "FAIL" for r in results) else 0
-    if cmd == "migrate":
+    if ns.cmd == "migrate":
         dsn = config.dsn("owner")
         if not dsn:
             print("FAIL: set REGISTRAR_OWNER_DSN (registrar_owner connection string)")
             return 1
-        try:
-            applied = migrate(dsn)
-        except Exception as e:  # noqa: BLE001
-            print(f"FAIL: {e.__class__.__name__}: {e}")
-            return 1
+        applied = migrate(dsn)
         print(f"applied: {applied}" if applied else "up to date")
         return 0
-    print("usage: registrar migrate | doctor", file=sys.stderr)
+    if ns.cmd == "filing" and ns.sub == "ingest":
+        return _ingest(ns)
+    if ns.cmd == "filing" and ns.sub == "status":
+        return _status(ns)
+    if ns.cmd == "rules":
+        return _rules(ns)
+    if ns.cmd == "thesis":
+        return _thesis_list(ns)
+    if ns.cmd == "gate":
+        return gate.run(ns, _app_dsn())
+    if ns.cmd == "track-record":
+        from . import track_record as TR  # read-only module; registrar_ro only
+        dsn = config.dsn("ro")
+        if not dsn:
+            raise RuntimeError("set REGISTRAR_RO_DSN (registrar_ro connection string): env or <home>/secrets/db.env")
+        print(json.dumps(TR.track_record(dsn, origin=ns.origin, instance_id=ns.instance, subject=ns.subject, rule_version=ns.rule_version,
+                                         replay_mode=ns.replay_mode, predictor_id=ns.predictor, min_sample=ns.min_sample), sort_keys=True, indent=1))
+        return 0
+    if ns.cmd == "track":
+        src = source or prices.default_source()
+        res = track.run_track(_app_dsn(), src, rule_version=ns.rule_version, rerun=ns.rerun, instance_id=ns.instance)
+        print("track: " + json.dumps(res))
+        return 1 if res["errors"] else 0
+    if ns.cmd == "label":
+        res = track.run_label(_app_dsn(), rule_version=ns.rule_version, instance_id=ns.instance)
+        print("label: " + json.dumps(res))
+        return 0
     return 2
+
+
+def _job(dsn, started, status, detail):
+    with psycopg.connect(dsn, autocommit=True) as c:
+        c.execute("INSERT INTO registrar.job_runs (job, started_at, finished_at, status, detail) VALUES ('filing_ingest',%s,%s,%s,%s)",
+                  (started, clock.now(), status, Jsonb(detail)))
+
+
+def _ingest(ns) -> int:
+    src = Path(ns.src).expanduser()
+    dsn = _app_dsn()
+    if src.is_dir():
+        files = sorted(src.glob("*.json"))
+        if not files:
+            print(f"no *.json bundles in {src}")
+            return 0
+    elif src.is_file():
+        files = [src]
+    else:
+        raise ValueError(f"{src} is neither a file nor a directory")
+    out = Path(ns.receipts_out).expanduser() if ns.receipts_out else None
+    failed = 0
+    for f in files:
+        started = clock.now()
+        data = f.read_bytes()
+        try:
+            r = filing.ingest(dsn, data)
+        except B.BundleRefused as e:
+            failed += 1
+            print(f"REFUSED {f.name}: {e}")
+            detail = {"file": f.name, "reason": str(e)[:300]}
+            try:
+                detail["instance_id"] = json.loads(data)["envelope"]["instance_id"]
+            except Exception:  # noqa: BLE001
+                pass
+            _job(dsn, started, "fail", detail)
+            continue
+        _job(dsn, started, "ok", {"file": f.name, "instance_id": r.instance_id, "applied": len(r.applied), "duplicate": len(r.duplicate),
+                                  "held": len(r.held), "bundle_sha256": r.bundle_sha256})
+        rf = r.receipts_file()
+        print(f"{f.name}: source {r.instance_id}: {len(r.applied)} applied, {len(r.duplicate)} duplicate, {len(r.held)} held, {len(rf['receipts'])} receipt(s)")
+        for i, why in r.held:
+            print(f"  held {i}: {why}")
+        if out is not None:
+            target = out / f"{f.stem}.receipts.json" if (src.is_dir() or out.is_dir()) else out
+            target.write_text(json.dumps(rf, sort_keys=True, indent=1) + "\n")
+            print(f"  receipts: {target}  (then: analysts filing confirm --receipts-file {target})")
+        elif len(files) == 1:
+            print(json.dumps(rf, sort_keys=True, indent=1))
+    return 1 if failed else 0
+
+
+def _status(ns) -> int:
+    with psycopg.connect(_app_dsn(), autocommit=True) as c:
+        where, a = ("WHERE instance_id = %s", (ns.instance,)) if ns.instance else ("", ())
+        for inst, status, n in c.execute(f"SELECT instance_id, status, count(*) FROM registrar.filings {where} GROUP BY 1, 2 ORDER BY 1, 2", a):
+            print(f"{inst}  {status}: {n}")
+        held = c.execute("SELECT f.instance_id, f.outbox_id, f.reason FROM registrar.filings f WHERE f.status = 'held' "
+                         "AND NOT EXISTS (SELECT 1 FROM registrar.filing_events e WHERE e.filing_id = f.id) "
+                         + ("AND f.instance_id = %s " if ns.instance else "") + "ORDER BY 1, 2", a).fetchall()
+        for inst, oid, why in held:
+            print(f"held  {inst} {oid}: {why}")
+    return 0
+
+
+def _rules(ns) -> int:
+    if ns.sub == "add":
+        params = json.loads(Path(ns.src).expanduser().read_text())
+        v = rules.add(_app_dsn(), params, ns.note)
+        print(f"rules version {v} added")
+        return 0
+    with psycopg.connect(_app_dsn(), autocommit=True) as c:
+        rows = c.execute("SELECT version, params, note, ingest_time FROM registrar.rules ORDER BY version " + ("" if ns.all else "DESC LIMIT 1")).fetchall()
+        if not rows:
+            print("no rules yet: `registrar rules add --from FILE` (every value is yours; there are no defaults)")
+        for v, p, note, at in rows:
+            print(f"version {v} ({at:%Y-%m-%d %H:%M}Z) {note}\n  {json.dumps(p, sort_keys=True)}")
+    return 0
+
+
+def _thesis_list(ns) -> int:
+    where, a = [], []
+    for col, val in (("instance_id", ns.instance), ("origin", ns.origin), ("subject", ns.subject)):
+        if val:
+            where.append(f"r.{col} = %s"); a.append(val)
+    with psycopg.connect(_app_dsn(), autocommit=True) as c:
+        for row in c.execute("SELECT r.lineage_id, r.instance_id, r.source_thesis_id, r.subject, r.origin, r.basis, "
+                             "(SELECT count(*) FROM registrar.thesis_versions v WHERE v.lineage_id = r.lineage_id) FROM registrar.lineage_rep r "
+                             + ("WHERE " + " AND ".join(where) if where else "") + " ORDER BY r.lineage_id", a):
+            print(f"lineage {row[0]}  {row[1]}:{row[2]}  {row[3]:6} {row[4]:8} {row[5]:22} versions={row[6]}")
+    return 0
 
 
 if __name__ == "__main__":

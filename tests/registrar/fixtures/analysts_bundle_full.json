@@ -1,0 +1,425 @@
+{
+ "envelope": {
+  "bundle_sha256": "ac03b85dd3de41c80f5d058989a9bae75cb4fd45c7ada5dc6d8ba8a78044a9fd",
+  "count": 15,
+  "first_id": 1,
+  "format": "analysts-outbox/1",
+  "generated_at": "2026-11-10T16:30:00Z",
+  "instance_id": "an-0123456789abcdef0123456789abcdef",
+  "last_id": 15
+ },
+ "pending": [
+  {
+   "at": "2026-11-10T15:00:00Z",
+   "id": 1,
+   "kind": "frozen_thesis",
+   "payload": {
+    "content": {
+     "as_of": "2026-11-10T14:00:00Z",
+     "benchmark": "SOXX",
+     "claim": "NVDA beats SOXX by at least 2 percent over 10 sessions after the gap-down",
+     "confidence": "medium",
+     "data_quality": [],
+     "direction": "long",
+     "evidence": [
+      {
+       "known_at": "2026-11-09T21:05:00Z",
+       "ref": "bars/NVDA/2026-11-09",
+       "source": "datafeeder",
+       "what": "daily close down 4.1 percent"
+      },
+      {
+       "known_at": "2026-11-10T13:10:00Z",
+       "quote": "NVDA cuts outlook",
+       "ref": "item:123",
+       "source": "newsfeeder",
+       "what": "guidance headline"
+      }
+     ],
+     "horizon_sessions": 10,
+     "instrument": "stock",
+     "invalidation": "Daily close below 180 before session 5",
+     "origin": "analyst",
+     "plan": {
+      "entry": [
+       {
+        "level": 190.0,
+        "type": "close_above"
+       }
+      ],
+      "entry_window_sessions": 3,
+      "exit": [
+       {
+        "level": 183.0,
+        "type": "close_below"
+       }
+      ],
+      "max_holding_days": 14,
+      "stop": {
+       "level": 180.0,
+       "type": "price_below"
+      },
+      "target": {
+       "level": 205.0,
+       "type": "price_above"
+      }
+     },
+     "rationale": "Gap-downs on single-name news in a strong sector have partly reverted; this is my reading, not a fact.",
+     "risks": [
+      "a sector-wide selloff may continue"
+     ],
+     "subject": "NVDA",
+     "success": {
+      "metric": "excess_return",
+      "threshold_pct": 2.0,
+      "window_sessions": 10
+     }
+    },
+    "content_hash": "2032e6dcca550c9a0e57c53c60ac21f19031b863b17327246f1645e45ccefd98",
+    "frozen_at": "2026-11-10T15:00:00Z",
+    "origin": "analyst",
+    "shadow_track": true,
+    "thesis_id": 1,
+    "version": 1
+   },
+   "thesis_id": 1
+  },
+  {
+   "at": "2026-11-10T15:00:00Z",
+   "id": 2,
+   "kind": "lifecycle",
+   "payload": {
+    "actor_role": "analyst",
+    "at": "2026-11-10T15:00:00Z",
+    "content_hash": "2032e6dcca550c9a0e57c53c60ac21f19031b863b17327246f1645e45ccefd98",
+    "from_state": "draft",
+    "note": "",
+    "to_state": "submitted_to_counsel",
+    "version": 1
+   },
+   "thesis_id": 1
+  },
+  {
+   "at": "2026-11-10T15:10:00Z",
+   "id": 3,
+   "kind": "counsel_verdict",
+   "payload": {
+    "at": "2026-11-10T15:10:00Z",
+    "concerns": [
+     "target too near the stop"
+    ],
+    "content_hash": "2032e6dcca550c9a0e57c53c60ac21f19031b863b17327246f1645e45ccefd98",
+    "model": "m1",
+    "reasoning": "widen the target",
+    "vendor": "vendor-b",
+    "verdict": "require_changes",
+    "version": 1
+   },
+   "thesis_id": 1
+  },
+  {
+   "at": "2026-11-10T15:10:00Z",
+   "id": 4,
+   "kind": "lifecycle",
+   "payload": {
+    "actor_role": "counsel",
+    "at": "2026-11-10T15:10:00Z",
+    "content_hash": "2032e6dcca550c9a0e57c53c60ac21f19031b863b17327246f1645e45ccefd98",
+    "from_state": "submitted_to_counsel",
+    "note": "require_changes",
+    "to_state": "disputed",
+    "version": 1
+   },
+   "thesis_id": 1
+  },
+  {
+   "at": "2026-11-10T15:30:00Z",
+   "id": 5,
+   "kind": "frozen_thesis",
+   "payload": {
+    "content": {
+     "as_of": "2026-11-10T14:00:00Z",
+     "benchmark": "SOXX",
+     "claim": "NVDA beats SOXX by at least 2 percent over 10 sessions after the gap-down",
+     "confidence": "medium",
+     "data_quality": [],
+     "direction": "long",
+     "evidence": [
+      {
+       "known_at": "2026-11-09T21:05:00Z",
+       "ref": "bars/NVDA/2026-11-09",
+       "source": "datafeeder",
+       "what": "daily close down 4.1 percent"
+      },
+      {
+       "known_at": "2026-11-10T13:10:00Z",
+       "quote": "NVDA cuts outlook",
+       "ref": "item:123",
+       "source": "newsfeeder",
+       "what": "guidance headline"
+      }
+     ],
+     "horizon_sessions": 10,
+     "instrument": "stock",
+     "invalidation": "Daily close below 180 before session 5",
+     "origin": "analyst",
+     "plan": {
+      "entry": [
+       {
+        "level": 190.0,
+        "type": "close_above"
+       }
+      ],
+      "entry_window_sessions": 3,
+      "exit": [
+       {
+        "level": 183.0,
+        "type": "close_below"
+       }
+      ],
+      "max_holding_days": 14,
+      "stop": {
+       "level": 180.0,
+       "type": "price_below"
+      },
+      "target": {
+       "level": 215.0,
+       "type": "price_above"
+      }
+     },
+     "rationale": "Gap-downs on single-name news in a strong sector have partly reverted; this is my reading, not a fact.",
+     "risks": [
+      "a sector-wide selloff may continue"
+     ],
+     "subject": "NVDA",
+     "success": {
+      "metric": "excess_return",
+      "threshold_pct": 2.0,
+      "window_sessions": 10
+     }
+    },
+    "content_hash": "0439ab67613bde9af3042bd47ba74f29dce2a067571f1ccb5ae6daa10d0b8a84",
+    "frozen_at": "2026-11-10T15:30:00Z",
+    "origin": "analyst",
+    "shadow_track": true,
+    "thesis_id": 1,
+    "version": 2
+   },
+   "thesis_id": 1
+  },
+  {
+   "at": "2026-11-10T15:30:00Z",
+   "id": 6,
+   "kind": "lifecycle",
+   "payload": {
+    "actor_role": "analyst",
+    "at": "2026-11-10T15:30:00Z",
+    "content_hash": "0439ab67613bde9af3042bd47ba74f29dce2a067571f1ccb5ae6daa10d0b8a84",
+    "from_state": "revising",
+    "note": "",
+    "to_state": "submitted_to_counsel",
+    "version": 2
+   },
+   "thesis_id": 1
+  },
+  {
+   "at": "2026-11-10T15:40:00Z",
+   "id": 7,
+   "kind": "counsel_verdict",
+   "payload": {
+    "at": "2026-11-10T15:40:00Z",
+    "concerns": [],
+    "content_hash": "0439ab67613bde9af3042bd47ba74f29dce2a067571f1ccb5ae6daa10d0b8a84",
+    "model": "m1",
+    "reasoning": "holds up",
+    "vendor": "vendor-b",
+    "verdict": "approve",
+    "version": 2
+   },
+   "thesis_id": 1
+  },
+  {
+   "at": "2026-11-10T15:40:00Z",
+   "id": 8,
+   "kind": "lifecycle",
+   "payload": {
+    "actor_role": "counsel",
+    "at": "2026-11-10T15:40:00Z",
+    "content_hash": "0439ab67613bde9af3042bd47ba74f29dce2a067571f1ccb5ae6daa10d0b8a84",
+    "from_state": "submitted_to_counsel",
+    "note": "approve",
+    "to_state": "approved_by_counsel",
+    "version": 2
+   },
+   "thesis_id": 1
+  },
+  {
+   "at": "2026-11-10T15:50:00Z",
+   "id": 9,
+   "kind": "lifecycle",
+   "payload": {
+    "actor_role": "operator",
+    "at": "2026-11-10T15:50:00Z",
+    "content_hash": "0439ab67613bde9af3042bd47ba74f29dce2a067571f1ccb5ae6daa10d0b8a84",
+    "from_state": "approved_by_counsel",
+    "note": "shown",
+    "to_state": "presented_to_user",
+    "version": 2
+   },
+   "thesis_id": 1
+  },
+  {
+   "at": "2026-11-10T16:00:00Z",
+   "id": 10,
+   "kind": "lifecycle",
+   "payload": {
+    "actor_role": "operator",
+    "at": "2026-11-10T16:00:00Z",
+    "content_hash": "0439ab67613bde9af3042bd47ba74f29dce2a067571f1ccb5ae6daa10d0b8a84",
+    "from_state": "presented_to_user",
+    "note": "will act",
+    "to_state": "user_accepted",
+    "version": 2
+   },
+   "thesis_id": 1
+  },
+  {
+   "at": "2026-11-10T16:10:00Z",
+   "id": 11,
+   "kind": "frozen_thesis",
+   "payload": {
+    "content": {
+     "as_of": "2026-11-10T14:00:00Z",
+     "benchmark": "SPY",
+     "claim": "AAPL falls at least 3 percent over 10 sessions",
+     "confidence": "low",
+     "data_quality": [],
+     "direction": "short",
+     "edge_assessment": "weak",
+     "evidence": [
+      {
+       "known_at": "2026-11-09T21:05:00Z",
+       "ref": "bars/NVDA/2026-11-09",
+       "source": "datafeeder",
+       "what": "daily close down 4.1 percent"
+      },
+      {
+       "known_at": "2026-11-10T13:10:00Z",
+       "quote": "NVDA cuts outlook",
+       "ref": "item:123",
+       "source": "newsfeeder",
+       "what": "guidance headline"
+      }
+     ],
+     "horizon_sessions": 10,
+     "instrument": "stock",
+     "invalidation": "Close above 215",
+     "origin": "user",
+     "plan": {
+      "entry": [
+       {
+        "level": 200.0,
+        "type": "price_below"
+       }
+      ],
+      "entry_window_sessions": 5,
+      "exit": [],
+      "max_holding_days": 20,
+      "stop": {
+       "level": 215.0,
+       "type": "price_above"
+      },
+      "target": {
+       "level": 185.0,
+       "type": "price_below"
+      }
+     },
+     "rationale": "Gap-downs on single-name news in a strong sector have partly reverted; this is my reading, not a fact.",
+     "risks": [
+      "a sector-wide selloff may continue"
+     ],
+     "subject": "AAPL",
+     "success": {
+      "metric": "return",
+      "threshold_pct": 3.0,
+      "window_sessions": 10
+     },
+     "trigger": {
+      "kind": "idea",
+      "ref": "evt-77"
+     }
+    },
+    "content_hash": "4088be5ff71c129abee2b339c162f735cae30b7720d9e8942cd3276a7685fdd4",
+    "frozen_at": "2026-11-10T16:10:00Z",
+    "origin": "user",
+    "shadow_track": true,
+    "thesis_id": 2,
+    "version": 1
+   },
+   "thesis_id": 2
+  },
+  {
+   "at": "2026-11-10T16:10:00Z",
+   "id": 12,
+   "kind": "lifecycle",
+   "payload": {
+    "actor_role": "analyst",
+    "at": "2026-11-10T16:10:00Z",
+    "content_hash": "4088be5ff71c129abee2b339c162f735cae30b7720d9e8942cd3276a7685fdd4",
+    "from_state": "draft",
+    "note": "",
+    "to_state": "submitted_to_counsel",
+    "version": 1
+   },
+   "thesis_id": 2
+  },
+  {
+   "at": "2026-11-10T16:20:00Z",
+   "id": 13,
+   "kind": "counsel_verdict",
+   "payload": {
+    "at": "2026-11-10T16:20:00Z",
+    "concerns": [
+     "no edge shown"
+    ],
+    "content_hash": "4088be5ff71c129abee2b339c162f735cae30b7720d9e8942cd3276a7685fdd4",
+    "model": "m1",
+    "reasoning": "user idea without support",
+    "vendor": "vendor-b",
+    "verdict": "reject",
+    "version": 1
+   },
+   "thesis_id": 2
+  },
+  {
+   "at": "2026-11-10T16:20:00Z",
+   "id": 14,
+   "kind": "lifecycle",
+   "payload": {
+    "actor_role": "counsel",
+    "at": "2026-11-10T16:20:00Z",
+    "content_hash": "4088be5ff71c129abee2b339c162f735cae30b7720d9e8942cd3276a7685fdd4",
+    "from_state": "submitted_to_counsel",
+    "note": "reject",
+    "to_state": "disputed",
+    "version": 1
+   },
+   "thesis_id": 2
+  },
+  {
+   "at": "2026-11-10T16:30:00Z",
+   "id": 15,
+   "kind": "lifecycle",
+   "payload": {
+    "actor_role": "analyst",
+    "at": "2026-11-10T16:30:00Z",
+    "content_hash": "464fd3919bb600f2299c11069870b9f450b50720b8d5c3edac35d42789f6b79e",
+    "from_state": "draft",
+    "note": "changed my mind",
+    "to_state": "withdrawn",
+    "version": 1
+   },
+   "thesis_id": 3
+  }
+ ]
+}

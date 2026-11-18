@@ -83,7 +83,7 @@ def replay(predictor, params: dict, universe: Universe, start: date, end: date, 
     bench = _bars(source, benchmark, end) if metric == "excess_return" else []
     counts = {"signals": 0, "skipped_busy": 0, "no_next_session": 0, "bad_bars": 0, "no_data_symbols": []}
     preds = []
-    for sym, vfrom, vto in sorted(universe.entries):
+    for sym, vfrom, vto in sorted(universe.entries, key=lambda e: (e[0], e[1] or date.min, e[2] or date.max)):
         series = source.series(sym, end)
         if not series:
             counts["no_data_symbols"].append(sym)

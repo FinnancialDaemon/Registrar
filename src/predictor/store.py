@@ -11,6 +11,9 @@ def _check_reason(reason: str):
         raise ValueError("a reason is required")
 
 
+REPORT_SOURCES = {"replay": "replay", "walkforward_test": "walkforward_oos"}   # train-window runs never enter a report
+
+
 class MemoryStore:
     def __init__(self):
         self._trials, self._splits, self._log, self._runs, self._holdout = [], [], [], [], None
@@ -28,6 +31,10 @@ class MemoryStore:
     def save_run(self, kind: str, params: dict, predictions: list[dict]) -> int:
         self._runs.append((kind, params, predictions))
         return len(self._runs)
+
+    def report_predictions(self) -> list[dict]:
+        return [{**p, "run_id": i + 1, "source": REPORT_SOURCES[k]} for i, (k, _, ps) in enumerate(self._runs)
+                if k in REPORT_SOURCES for p in ps]
 
     def save_splits(self, set_name: str, rows: list[dict]) -> None:
         have = {(s["set_name"], s["kind"], s["window_idx"]) for s in self._splits}
@@ -102,6 +109,15 @@ class PgStore:
                      p["replay_mode"], p["data_quality"], Jsonb(p["thesis"]), Jsonb(p["outcome"]),
                      p["outcome"].get("rule_version")))
             return rid
+
+    def report_predictions(self) -> list[dict]:
+        with self._c() as c:
+            rows = c.execute(
+                "SELECT p.run_id, r.kind, p.predictor_id, p.version, p.params_hash, p.symbol, p.event_time, p.replay_mode,"
+                " p.thesis, p.outcome FROM predictor.predictions p JOIN predictor.runs r ON r.id = p.run_id"
+                " WHERE r.kind = ANY(%s) ORDER BY p.run_id, p.id", (list(REPORT_SOURCES),)).fetchall()
+        return [{**{k: v for k, v in r.items() if k != "kind"}, "event_time": r["event_time"].isoformat(),
+                 "source": REPORT_SOURCES[r["kind"]]} for r in rows]
 
     def save_splits(self, set_name: str, rows: list[dict]) -> None:
         with self._c() as c:
