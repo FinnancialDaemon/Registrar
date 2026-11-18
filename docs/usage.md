@@ -53,7 +53,7 @@ A DSN looks like `postgresql://registrar_app:PASSWORD@127.0.0.1:5432/registrar`.
 
 `doctor` verifies, among other things, that migrations are not pending, that `registrar_app` really cannot update or delete (privileges plus triggers), that every filed version has one simulated order, and that no evidence quote is stored.
 
-**Price data (DataFeeder).** The predictor reads daily bars over REST from your DataFeeder (default `http://127.0.0.1:8703/v1`, override with `DATAFEEDER_URL`). It needs a bearer token in a file, default `~/.findaemon/datafeeder/secrets/datafeeder.token` (override with `DATAFEEDER_TOKEN_FILE`). You issue the token with DataFeeder's own CLI (`datafeeder tokens create NAME --file PATH`, see `~/FinnancialDaemon/DataFeeder/README.md` and `docs/install.md`); this repo never creates or reads tokens for you. DataFeeder must also hold history for every ticker in your universe and for the benchmark (for example SPY).
+**Price data (DataFeeder).** The predictor reads daily bars over REST from your DataFeeder (default `http://127.0.0.1:8703/v1`, override with `DATAFEEDER_URL`). It needs a bearer token in a file, default `~/.registrar/secrets/datafeeder.token`, i.e. `<REGISTRAR_HOME>/secrets/datafeeder.token` (override with `DATAFEEDER_TOKEN_FILE`). You issue the token with DataFeeder's own CLI (`datafeeder tokens create NAME --file PATH`, see `~/FinnancialDaemon/DataFeeder/README.md` and `docs/install.md`); this repo never creates or reads tokens for you. DataFeeder must also hold history for every ticker in your universe and for the benchmark (for example SPY).
 
 **Your politics, in one config file.** Copy `examples/predictor_inputs_example.json` and change every value (the shipped numbers are labelled "example, not a recommendation": benchmark SPY, min_sample 30, a holdout window, costs, rule parameters, walk-forward windows). Copy `examples/universe_example.txt` (one `SYMBOL [valid_from [valid_to]]` per line) and replace the tickers. Nothing in the code has a default for these values.
 
@@ -216,7 +216,7 @@ The advantage is not a clever predictor. It is knowing, with discipline, what do
 | `doctor`: `FAIL migrations: pending [N]` | Run `registrar migrate` (needs `REGISTRAR_OWNER_DSN`). |
 | `doctor`: `FAIL connect` | Postgres not running, wrong DSN or password, or the role script was not run. |
 | `doctor`: `WARN filing archive ... missing` | Bundle archives live under `<home>/filings`; the home differs from the one used at ingest. Not an error if you restored from another machine. |
-| `FAIL: PitError: cannot read the DataFeeder token file` | No token at `~/.findaemon/datafeeder/secrets/datafeeder.token`. Issue one with the DataFeeder CLI or set `DATAFEEDER_TOKEN_FILE`. |
+| `FAIL: PitError: cannot read the DataFeeder token file` | No token at `~/.registrar/secrets/datafeeder.token`. Issue one with the DataFeeder CLI or set `DATAFEEDER_TOKEN_FILE`. |
 | `PitError: DataFeeder unreachable` or `HTTP 401` | DataFeeder is not running on port 8703 (set `DATAFEEDER_URL` if elsewhere), or the token is wrong or revoked. |
 | `FAIL: no sealed holdout defined` | Add `holdout.start` and `holdout.end` to the config. |
 | `HoldoutSealed` | A query touches the sealed window. Only `predictor holdout open --predictor ID --reason TEXT` lifts it, once per version. |

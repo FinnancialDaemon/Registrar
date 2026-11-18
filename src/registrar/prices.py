@@ -2,7 +2,7 @@
 
 Production reads daily bars from DataFeeder over REST (port 8703): `DataFeederSource`, stdlib urllib only, bearer token read
 from a file at every call (never argv, never in an error or repr). Same env names as the predictor: DATAFEEDER_URL (default
-http://127.0.0.1:8703/v1) and DATAFEEDER_TOKEN_FILE (default ~/.findaemon/datafeeder/secrets/datafeeder.token). Written against
+http://127.0.0.1:8703/v1) and DATAFEEDER_TOKEN_FILE (default <REGISTRAR_HOME>/secrets/datafeeder.token, i.e. ~/.registrar/secrets/datafeeder.token). Written against
 DataFeeder's documented contract and a local fake; NOT yet run against the real feeder.
 
 Contract of `PriceSource.series(symbol, start, asof)`:
@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+
+from . import config
 from typing import Protocol
 from urllib.parse import quote, urlparse
 
@@ -45,7 +47,7 @@ class PriceSourceError(Exception):
 
 
 DEFAULT_URL = "http://127.0.0.1:8703/v1"
-DEFAULT_TOKEN_FILE = "~/.findaemon/datafeeder/secrets/datafeeder.token"
+DEFAULT_TOKEN_FILE = None  # resolved at call time: <REGISTRAR_HOME>/secrets/datafeeder.token
 _LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 
@@ -145,7 +147,7 @@ class DataFeederSource:
 
 def default_source() -> PriceSource:
     url = (os.environ.get("DATAFEEDER_URL") or "").strip() or DEFAULT_URL
-    tok = (os.environ.get("DATAFEEDER_TOKEN_FILE") or "").strip() or DEFAULT_TOKEN_FILE
+    tok = (os.environ.get("DATAFEEDER_TOKEN_FILE") or "").strip() or str(config.home() / "secrets" / "datafeeder.token")
     if not Path(tok).expanduser().is_file():
         raise PriceSourceError(f"no DataFeeder token file at {tok}: issue one with DataFeeder's own CLI "
                                "(`datafeeder tokens create NAME --file PATH`) and set DATAFEEDER_TOKEN_FILE; this tool never creates tokens")

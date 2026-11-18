@@ -235,9 +235,10 @@ def test_default_source_defaults(monkeypatch, tmp_path):
     monkeypatch.delenv("DATAFEEDER_URL", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("DATAFEEDER_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("REGISTRAR_HOME", raising=False)
     with pytest.raises(PriceSourceError, match="token file") as e:
         prices.default_source()
-    assert ".findaemon/datafeeder/secrets/datafeeder.token" in str(e.value)
+    assert ".registrar/secrets/datafeeder.token" in str(e.value)
 
 
 def test_default_source_refuses_missing_token_file(monkeypatch, tmp_path):
@@ -267,3 +268,14 @@ def test_cli_track_refuses_clearly_when_the_token_file_is_missing(monkeypatch, t
     assert main(["track"]) == 1
     out = capsys.readouterr().out
     assert "FAIL: PriceSourceError" in out and "token file" in out
+
+
+def test_predictor_default_token_path_is_the_registrar_home(monkeypatch, tmp_path):
+    from predictor import pit
+    monkeypatch.setenv("REGISTRAR_HOME", str(tmp_path / "rh"))
+    monkeypatch.delenv("DATAFEEDER_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("DATAFEEDER_URL", raising=False)
+    seen = {}
+    monkeypatch.setattr(pit, "http_fetcher", lambda base, tok, *a, **k: seen.update(tok=str(tok)) or None)
+    pit.fetcher_from_env()
+    assert seen["tok"] == str(tmp_path / "rh" / "secrets" / "datafeeder.token")

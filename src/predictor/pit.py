@@ -52,7 +52,8 @@ def http_fetcher(base_url: str, token_file, timeout: float = 30.0):
 def fetcher_from_env():
     """Defaults for the real machine; env DATAFEEDER_URL and DATAFEEDER_TOKEN_FILE override."""
     base = os.environ.get("DATAFEEDER_URL") or "http://127.0.0.1:8703/v1"
-    tok = os.environ.get("DATAFEEDER_TOKEN_FILE") or "~/.findaemon/datafeeder/secrets/datafeeder.token"
+    from registrar import config as _rc
+    tok = os.environ.get("DATAFEEDER_TOKEN_FILE") or str(_rc.home() / "secrets" / "datafeeder.token")
     return http_fetcher(base, tok)
 
 
