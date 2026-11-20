@@ -44,7 +44,9 @@ PLAN_KEYS = {"entry", "exit", "stop", "target", "entry_window_sessions", "max_ho
 # that would be stored in content_json and filings.payload without any check, so it is refused
 CONTENT_KEYS = {"subject", "instrument", "direction", "claim", "horizon_sessions", "benchmark", "success", "invalidation", "as_of",
                 "evidence", "risks", "confidence", "rationale", "data_quality", "sample", "memory_claims", "trigger", "lens", "plan",
-                "origin", "edge_assessment"}
+                "origin", "edge_assessment", "interpretation", "assumptions"}
+# idea-intake fields (Analysts Phase 1; required there for user theses, optional here: the Registrar is strict about shape only)
+MAX_INTERPRETATION, MAX_ASSUMPTIONS, MAX_ASSUMPTION = 500, 10, 300
 EVIDENCE_KEYS = {"source", "ref", "known_at", "what", "quote", "time_estimated"}
 LEVEL_TYPES = ("price_above", "price_below", "close_above", "close_below")
 PCT_TYPES = ("pct_move_up", "pct_move_down")
@@ -220,6 +222,14 @@ def check_frozen(row: Row) -> dict:
         raise BundleRefused(f"content has unknown key(s) {sorted(extra)} (the frozen content key set is closed)", rid)
     if sha256(content) != p["content_hash"]:
         raise BundleRefused("content_hash does not match the sha256 of the content: the thesis was altered", rid)
+    if "interpretation" in content:
+        _text(content["interpretation"], "interpretation", rid, cap=MAX_INTERPRETATION)
+    if "assumptions" in content:
+        a = content["assumptions"]
+        if not isinstance(a, list) or not 1 <= len(a) <= MAX_ASSUMPTIONS:
+            raise BundleRefused(f"assumptions must be a list of 1 to {MAX_ASSUMPTIONS} texts", rid)
+        for i, x in enumerate(a):
+            _text(x, f"assumptions[{i}]", rid, cap=MAX_ASSUMPTION)
     if p["origin"] not in ORIGINS:
         raise BundleRefused("origin must be analyst or user", rid)
     if content.get("origin") != p["origin"]:
@@ -249,7 +259,7 @@ def check_frozen(row: Row) -> dict:
             or not _is_num(succ["threshold_pct"]) or succ["threshold_pct"] <= 0
             or not _is_int(succ["window_sessions"]) or not 1 <= succ["window_sessions"] <= h):
         raise BundleRefused("success must be {metric: return|excess_return, threshold_pct > 0, window_sessions <= horizon_sessions}", rid)
-    _check_plan(content.get("plan"), rid, content.get("direction"))
+    _check_plan(content.get("plan"), rid, content.get("direction"), succ["metric"])
     as_of = parse_time(content.get("as_of"), "as_of", rid)
     if as_of > frozen_at:
         raise BundleRefused(f"as_of {content['as_of']} is after frozen_at {p['frozen_at']} (look-ahead)", rid)
@@ -300,12 +310,15 @@ def check_frozen(row: Row) -> dict:
     }
 
 
-def _check_plan(plan, rid, direction=None):
+def _check_plan(plan, rid, direction=None, metric=None):
     if not isinstance(plan, dict):
         raise BundleRefused("plan must be an object (a complete structured plan is required)", rid)
     if extra := set(plan) - PLAN_KEYS:
         raise BundleRefused(f"plan has unknown key(s): {sorted(extra)}", rid)
-    for k in ("entry", "stop", "target", "entry_window_sessions", "max_holding_days"):
+    # stop and target are optional only for a relative claim (metric excess_return); otherwise required (registrar.md 3a)
+    required = ("entry", "entry_window_sessions", "max_holding_days") if metric == "excess_return" else \
+        ("entry", "stop", "target", "entry_window_sessions", "max_holding_days")
+    for k in required:
         if k not in plan:
             raise BundleRefused(f"plan.{k} is missing (the plan is incomplete)", rid)
     for k, lo, hi in (("entry", 1, 3), ("exit", 0, 3)):
@@ -314,11 +327,12 @@ def _check_plan(plan, rid, direction=None):
             raise BundleRefused(f"plan.{k} must be a list of {lo} to {hi} conditions", rid)
         for c in v:
             _check_cond(c, f"plan.{k}", rid, entry=(k == "entry"))
-    _check_cond(plan["stop"], "plan.stop", rid)
-    _check_cond(plan["target"], "plan.target", rid)
+    for k in ("stop", "target"):
+        if k in plan:
+            _check_cond(plan[k], f"plan.{k}", rid)
     if direction in DIRECTIONS:   # a long's stop is below the price and its target above; a short mirrors (registrar.md 3a)
         stop_ok, target_ok = (DOWN_TYPES, UP_TYPES) if direction == "long" else (UP_TYPES, DOWN_TYPES)
-        if plan["stop"]["type"] not in stop_ok or plan["target"]["type"] not in target_ok:
+        if ("stop" in plan and plan["stop"]["type"] not in stop_ok) or ("target" in plan and plan["target"]["type"] not in target_ok):
             raise BundleRefused(f"plan.stop / plan.target of a {direction} must be {stop_ok} / {target_ok}", rid)
     w, m = plan["entry_window_sessions"], plan["max_holding_days"]
     if not _is_int(w) or not 1 <= w <= 20:

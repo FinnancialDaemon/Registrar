@@ -389,3 +389,60 @@ def test_malformed_entry_condition_raises(bad):
 def test_bad_bar_raises():
     with pytest.raises(LabellingError):
         bar("2026-03-02", 100, 99, 98, 100)
+
+
+# ------------------------------------------------------------------ optional stop and target (excess_return theses)
+def noplan(entry, stop=None, target=None, window=5, days=30):
+    p = {"entry": entry, "entry_window_sessions": window, "max_holding_days": days}
+    if stop is not None:
+        p["stop"] = stop
+    if target is not None:
+        p["target"] = target
+    return p
+
+
+# d1 o100 h101 l99 c100; entry price_above 100: open 100 touches -> fill 100.
+# d2 o90 h91 l50 c60   (would hit any stop 95 / and a far low) ; d3 o120 h200 l119 c150 (would hit target 110)
+# d4 o150 h150 l150 c150, max_holding_days=4 calendar: entry d1 2026-03-02 -> time date 2026-03-06 (d5).
+OPT = [("100", "101", "99", "100"), ("90", "91", "50", "60"), ("120", "200", "119", "150"), ("150", "150", "150", "150"),
+       ("140", "141", "139", "140")]
+
+
+def test_no_stop_no_target_holds_to_time_barrier():
+    #   entry fill 100 (open touch). No barrier: held to d5 (2026-03-06) close 140 -> long ret +40 %. Window 2: d3 close 150 -> 50 %.
+    o = run(OPT, noplan([pa(100)], days=4), ok=("return", "5", 2))
+    assert o.status == "closed" and o.barrier == "time" and o.exit.price == D(140) and o.exit.date == date(2026, 3, 6)
+    assert o.trade_ret_pct == D(40) and o.label == "hit" and o.metric_value == D(50)
+
+
+def test_no_stop_no_target_short():
+    #   short from 100, exit d5 close 140: -40 %; label window 2 value -50 % -> miss.
+    o = run(OPT, noplan([pa(100)], days=4), direction="short")
+    assert o.barrier == "time" and o.trade_ret_pct == D(-40) and o.label == "miss" and o.metric_value == D(-50)
+
+
+def test_only_stop_present_is_used():
+    #   stop price_below 95: d2 open 90 gaps through -> fills at open 90 -> -10 %.
+    o = run(OPT, noplan([pa(100)], stop=pb(95), days=4))
+    assert o.barrier == "stop" and o.exit.price == D(90) and o.trade_ret_pct == D(-10)
+
+
+def test_only_target_present_is_used():
+    #   target price_above 110: d2 high 91 no; d3 open 120 gaps -> fills at open 120 -> +20 %. The d2 low 50 is ignored (no stop).
+    o = run(OPT, noplan([pa(100)], target=pa(110), days=4))
+    assert o.barrier == "target" and o.exit.price == D(120) and o.trade_ret_pct == D(20)
+
+
+def test_no_stop_no_target_excess_return_label_uses_benchmark():
+    #   benchmark flat 100, d3 (the window end) close 110: bench ret = (110-100)/100 = 10 %. Stock window 2 (d3 close 150) = +50 % -> excess 40 %.
+    bench = [bar(d, "100", "110", "100", "110") if d == DATES[2] else bar(d, "100", "100", "100", "100") for d in DATES[:5]]
+    o = run(OPT, noplan([pa(100)], days=4), ok=("excess_return", "5", 2), benchmark_bars=bench)
+    assert o.metric_value == D(40) and o.label == "hit"
+
+
+def test_plans_with_stop_and_target_unchanged_by_optionality():
+    #   the same series with explicit far barriers behaves exactly like the no-barrier plan (neither is touched at 50/500...
+    #   except d2 low 50 equals the far stop 50: use 40 to stay clear).
+    a = run(OPT, plan([pa(100)], pb(40), pa(500), days=4))
+    b = run(OPT, noplan([pa(100)], days=4))
+    assert a == b or (a.exit == b.exit and a.trade_ret_pct == b.trade_ret_pct and a.label == b.label and a.metric_value == b.metric_value)

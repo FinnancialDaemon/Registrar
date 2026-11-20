@@ -111,7 +111,9 @@ def _run(bars, plan, rule, direction, first_session, ref_price, success, horizon
     ref = D(ref_price) if ref_price is not None else None
     entry_c = [_cond(c, entry=True) for c in plan["entry"]]
     exit_c = [_cond(c) for c in plan.get("exit", [])]
-    stop_c, target_c = _cond(plan["stop"]), _cond(plan["target"])
+    # stop and target are optional (an excess_return thesis may carry neither): absent means no such barrier
+    stop_c = _cond(plan["stop"]) if plan.get("stop") is not None else None
+    target_c = _cond(plan["target"]) if plan.get("target") is not None else None
     window, max_days = int(plan["entry_window_sessions"]), int(plan["max_holding_days"])
     if window < 1 or max_days < 1:
         raise LabellingError("entry_window_sessions and max_holding_days must be >= 1")
@@ -293,9 +295,10 @@ def _adjust(b: Bar, first_session: date, splits) -> Bar:
 
 def _barrier(stop_c, exit_c, target_c, b: Bar, entry_px, ref):
     """First barrier hit in this bar by the precedence stop, exit, target (A4) -> (name, px, next_open) or None."""
-    h, f, nxt = _eval(stop_c, b, ref, entry_px)
-    if h:
-        return ("stop", f, nxt)
+    if stop_c is not None:
+        h, f, nxt = _eval(stop_c, b, ref, entry_px)
+        if h:
+            return ("stop", f, nxt)
     ev = [_eval(c, b, ref, entry_px) for c in exit_c]
     hits = [e for e in ev if e[0]]
     if hits:
@@ -303,7 +306,8 @@ def _barrier(stop_c, exit_c, target_c, b: Bar, entry_px, ref):
         if now:                                      # earliest on the path = nearest to the open
             return ("exit", min(now, key=lambda p: abs(p - b.open)), False)
         return ("exit", None, True)
-    h, f, nxt = _eval(target_c, b, ref, entry_px)
-    if h:
-        return ("target", f, nxt)
+    if target_c is not None:
+        h, f, nxt = _eval(target_c, b, ref, entry_px)
+        if h:
+            return ("target", f, nxt)
     return None
