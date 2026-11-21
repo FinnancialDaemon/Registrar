@@ -5,9 +5,13 @@
   filing status [--instance ID]
   gate release --instance ID --filing N --by NAME --reason TEXT    (a human at a terminal; releases a held verdict)
   rules show [--all] | add --from FILE [--note TEXT]
-  thesis list [--instance ID] [--origin analyst|user] [--subject S]
+  thesis list [--instance ID] [--origin analyst|user] [--subject S] [--action enter|wait|avoid|none]
   track [--rule-version N] [--rerun] [--instance ID]    simulate every filed version; cron, after the close
   label [--rule-version N] [--instance ID]               final labels into outcomes; cron, nightly
+  order report --thesis REF [--version N] --kind entry|exit --side buy|sell --qty N --price P --at TIME [--fees F] [--broker B] [--note T]
+  order void ID --reason T      (a person at a terminal)
+  order list [--thesis REF]     REF = a lineage id or INSTANCE_ID:THESIS_ID; real fills the person reports (migration 0024)
+  report weekly [--days N] [--rule-version N]     read-only (registrar_ro), plain text
 `track` takes its prices from an injectable source (`main(argv, source=...)`); there is no write route for agents here."""
 import argparse
 import json
@@ -18,7 +22,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from . import bundle as B
-from . import clock, config, doctor, filing, gate, prices, rules, track
+from . import clock, config, doctor, filing, gate, orders, prices, rules, track
 from .migrate import migrate
 
 
@@ -48,12 +52,24 @@ def _parser() -> _Parser:
     t = sub.add_parser("thesis").add_subparsers(dest="sub", required=True, parser_class=_Parser)
     tl = t.add_parser("list")
     tl.add_argument("--instance"); tl.add_argument("--origin", choices=["analyst", "user"]); tl.add_argument("--subject")
+    tl.add_argument("--action", choices=["enter", "wait", "avoid", "none"],
+                    help="the representative version's recommendation.action (none = the content has no recommendation)")
     gate.add_parser(sub, _Parser)  # S6: gate set|show|attest|release|check
     tr = sub.add_parser("track-record")  # S5: read-only, registrar_ro only, JSON out
     tr.add_argument("--origin", choices=["analyst", "user"]); tr.add_argument("--instance"); tr.add_argument("--subject")
     tr.add_argument("--rule-version", type=int); tr.add_argument("--replay-mode", choices=["live_forward", "historic_approx"])
     tr.add_argument("--predictor"); tr.add_argument("--min-sample", type=int)
     tr.add_argument("--has-provenance", action="append", metavar="FIELD", help="only theses that carry this provenance field (repeatable)")
+    o = sub.add_parser("order").add_subparsers(dest="sub", required=True, parser_class=_Parser)
+    orp = o.add_parser("report")
+    orp.add_argument("--thesis", required=True); orp.add_argument("--version", type=int)
+    orp.add_argument("--kind", required=True, choices=orders.KINDS); orp.add_argument("--side", required=True, choices=orders.SIDES)
+    orp.add_argument("--qty", required=True); orp.add_argument("--price", required=True); orp.add_argument("--at", required=True)
+    orp.add_argument("--fees", default="0"); orp.add_argument("--broker"); orp.add_argument("--note")
+    ov = o.add_parser("void"); ov.add_argument("id", type=int); ov.add_argument("--reason", required=True)
+    ol = o.add_parser("list"); ol.add_argument("--thesis")
+    rw = sub.add_parser("report").add_subparsers(dest="sub", required=True, parser_class=_Parser).add_parser("weekly")
+    rw.add_argument("--days", type=int, default=7); rw.add_argument("--rule-version", type=int)
     for name in ("track", "label"):
         s = sub.add_parser(name)
         s.add_argument("--rule-version", type=int); s.add_argument("--instance")
@@ -89,13 +105,15 @@ def main(argv: list[str] | None = None, *, source=None) -> int:
     try:
         ns = _parser().parse_args(args)
     except _Usage as e:
-        print(f"usage error: {e}\nusage: registrar migrate | doctor | filing ingest|status | rules show|add | thesis list | track | label", file=sys.stderr)
+        print(f"usage error: {e}\nusage: registrar migrate | doctor | filing ingest|status | rules show|add | thesis list | track | label"
+              " | order report|void|list | report weekly", file=sys.stderr)
         return 2
     except SystemExit as e:  # -h
         return int(e.code or 0)
+    ns.argv = args   # the command as run, for the audit columns of a real fill
     try:
         return _run(ns, source)
-    except (B.BundleRefused, gate.GateError, rules.RulesError, rules.NoRules, prices.PriceSourceError, RuntimeError, psycopg.Error, OSError, ValueError) as e:
+    except (B.BundleRefused, gate.GateError, orders.OrderError, rules.RulesError, rules.NoRules, prices.PriceSourceError, RuntimeError, psycopg.Error, OSError, ValueError) as e:
         print(f"FAIL: {e.__class__.__name__}: {e}")
         return 1
 
@@ -133,6 +151,15 @@ def _run(ns, source) -> int:
                                          replay_mode=ns.replay_mode, predictor_id=ns.predictor, min_sample=ns.min_sample,
                                          provenance_present=ns.has_provenance), sort_keys=True, indent=1))
         return 0
+    if ns.cmd == "order":
+        return _order(ns)
+    if ns.cmd == "report":
+        from . import weekly  # read-only module; registrar_ro only
+        dsn = config.dsn("ro")
+        if not dsn:
+            raise RuntimeError("set REGISTRAR_RO_DSN (registrar_ro connection string): env or <home>/secrets/db.env")
+        sys.stdout.write(weekly.weekly(dsn, days=ns.days, rule_version=ns.rule_version))
+        return 0
     if ns.cmd == "track":
         src = source or prices.default_source()
         res = track.run_track(_app_dsn(), src, rule_version=ns.rule_version, rerun=ns.rerun, instance_id=ns.instance)
@@ -143,6 +170,23 @@ def _run(ns, source) -> int:
         print("label: " + json.dumps(res))
         return 0
     return 2
+
+
+def _order(ns) -> int:
+    if ns.sub == "report":
+        r = orders.report(_app_dsn(), thesis=ns.thesis, version=ns.version, kind=ns.kind, side=ns.side, qty=ns.qty, price=ns.price,
+                          at=ns.at, fees=ns.fees, broker=ns.broker, note=ns.note, argv=list(ns.argv))
+        print(f"fill {r['id']} recorded: lineage {r['lineage_id']} version {r['version']} (relied hash {r['relied_content_hash'][:12]})")
+        return 0
+    if ns.sub == "void":
+        if not _stdin_is_tty():   # corrections are the person's, at a terminal (registrar.md 4)
+            print("REFUSED: `order void` needs a terminal (a person, not a pipe, cron or agent session)")
+            return 1
+        vid = orders.void(_app_dsn(), ns.id, ns.reason)
+        print(f"fill {ns.id} voided (void row {vid}); report the correct fill again if there is one")
+        return 0
+    print(orders.format_listing(orders.listing(_app_dsn(), ns.thesis)))
+    return 0
 
 
 def _job(dsn, started, status, detail):
@@ -228,13 +272,20 @@ def _thesis_list(ns) -> int:
     for col, val in (("instance_id", ns.instance), ("origin", ns.origin), ("subject", ns.subject)):
         if val:
             where.append(f"r.{col} = %s"); a.append(val)
+    # recommendation.action of the representative version: an optional content key (no column), read from the content copy
+    action_sql = "(SELECT tv.content_json->'recommendation'->>'action' FROM registrar.thesis_versions tv WHERE tv.id = r.version_id)"
+    if ns.action == "none":
+        where.append(f"{action_sql} IS NULL")
+    elif ns.action:
+        where.append(f"{action_sql} = %s"); a.append(ns.action)
     with psycopg.connect(_app_dsn(), autocommit=True) as c:
         for row in c.execute("SELECT r.lineage_id, r.instance_id, r.source_thesis_id, r.subject, r.origin, r.basis, "
                              "(SELECT count(*) FROM registrar.thesis_versions v WHERE v.lineage_id = r.lineage_id), "
-                             "(SELECT p.present_json FROM registrar.version_provenance p WHERE p.version_id = r.version_id) FROM registrar.lineage_rep r "
+                             "(SELECT p.present_json FROM registrar.version_provenance p WHERE p.version_id = r.version_id), "
+                             f"{action_sql} FROM registrar.lineage_rep r "
                              + ("WHERE " + " AND ".join(where) if where else "") + " ORDER BY r.lineage_id", a):
             print(f"lineage {row[0]}  {row[1]}:{row[2]}  {row[3]:6} {row[4]:8} {row[5]:22} versions={row[6]}  "
-                  f"provenance={','.join(sorted(row[7])) if row[7] else 'absent'}")
+                  f"provenance={','.join(sorted(row[7])) if row[7] else 'absent'}  action={row[8] or 'none'}")
     return 0
 
 

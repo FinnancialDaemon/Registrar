@@ -44,9 +44,16 @@ PLAN_KEYS = {"entry", "exit", "stop", "target", "entry_window_sessions", "max_ho
 # that would be stored in content_json and filings.payload without any check, so it is refused
 CONTENT_KEYS = {"subject", "instrument", "direction", "claim", "horizon_sessions", "benchmark", "success", "invalidation", "as_of",
                 "evidence", "risks", "confidence", "rationale", "data_quality", "sample", "memory_claims", "trigger", "lens", "plan",
-                "origin", "edge_assessment", "interpretation", "assumptions"}
+                "origin", "edge_assessment", "interpretation", "assumptions", "recommendation", "earnings"}
 # idea-intake fields (Analysts Phase 1; required there for user theses, optional here: the Registrar is strict about shape only)
 MAX_INTERPRETATION, MAX_ASSUMPTIONS, MAX_ASSUMPTION = 500, 10, 300
+# optional `recommendation` {action, reason, wait_for iff wait} and `earnings` {next_report_date, inside_window, source}
+# (Analysts, 2026-11-21): the Analyst's labelled text and a feeder fact, stored in the content copy only, never scored
+ACTIONS = ("enter", "wait", "avoid")
+MAX_REASON = 300
+EARNINGS_KEYS = {"next_report_date", "inside_window", "source"}
+EARNINGS_SOURCES = ("datafeeder", "unknown")
+DATE_RE = re.compile(r"^\d{4}-\d\d-\d\d\Z", re.ASCII)
 EVIDENCE_KEYS = {"source", "ref", "known_at", "what", "quote", "time_estimated"}
 LEVEL_TYPES = ("price_above", "price_below", "close_above", "close_below")
 PCT_TYPES = ("pct_move_up", "pct_move_down")
@@ -230,6 +237,10 @@ def check_frozen(row: Row) -> dict:
             raise BundleRefused(f"assumptions must be a list of 1 to {MAX_ASSUMPTIONS} texts", rid)
         for i, x in enumerate(a):
             _text(x, f"assumptions[{i}]", rid, cap=MAX_ASSUMPTION)
+    if "recommendation" in content:
+        check_recommendation(content["recommendation"], rid)
+    if "earnings" in content:
+        check_earnings(content["earnings"], rid)
     if p["origin"] not in ORIGINS:
         raise BundleRefused("origin must be analyst or user", rid)
     if content.get("origin") != p["origin"]:
@@ -308,6 +319,45 @@ def check_frozen(row: Row) -> dict:
         "rationale": content.get("rationale") if isinstance(content.get("rationale"), str) else None,
         "risks": content.get("risks"), "content": clean, "evidence": evidence,
     }
+
+
+def check_recommendation(rec, rid=None) -> dict:
+    """`{action: enter|wait|avoid, reason: text <= 300, wait_for: text <= 300}`; `wait_for` is required when the action is
+    `wait` and refused otherwise; no other key."""
+    if not isinstance(rec, dict):
+        raise BundleRefused("recommendation must be an object {action, reason[, wait_for]}", rid)
+    keys = {"action", "reason", "wait_for"} if rec.get("action") == "wait" else {"action", "reason"}
+    if set(rec) != keys:
+        raise BundleRefused(f"recommendation keys must be exactly {sorted(keys)} (wait_for only with action wait)", rid)
+    if rec["action"] not in ACTIONS:
+        raise BundleRefused(f"recommendation.action must be one of {', '.join(ACTIONS)}", rid)
+    _text(rec["reason"], "recommendation.reason", rid, cap=MAX_REASON)
+    if "wait_for" in rec:
+        _text(rec["wait_for"], "recommendation.wait_for", rid, cap=MAX_REASON)
+    return rec
+
+
+def check_earnings(e, rid=None) -> dict:
+    """`{next_report_date: YYYY-MM-DD | null, inside_window: bool | null, source: datafeeder|unknown}`, exactly these keys;
+    `inside_window` must be null when the date is null."""
+    if not isinstance(e, dict) or set(e) != EARNINGS_KEYS:
+        raise BundleRefused(f"earnings must be an object with exactly the keys {sorted(EARNINGS_KEYS)}", rid)
+    d = e["next_report_date"]
+    if d is not None:
+        if not isinstance(d, str) or not DATE_RE.match(d):
+            raise BundleRefused(f"earnings.next_report_date must be YYYY-MM-DD or null: {d!r}", rid)
+        try:
+            datetime.strptime(d, "%Y-%m-%d")
+        except ValueError:
+            raise BundleRefused(f"earnings.next_report_date is not a calendar date: {d!r}", rid) from None
+    w = e["inside_window"]
+    if w is not None and not isinstance(w, bool):
+        raise BundleRefused("earnings.inside_window must be true, false or null", rid)
+    if d is None and w is not None:
+        raise BundleRefused("earnings.inside_window must be null when next_report_date is null", rid)
+    if e["source"] not in EARNINGS_SOURCES:
+        raise BundleRefused(f"earnings.source must be one of {', '.join(EARNINGS_SOURCES)}", rid)
+    return e
 
 
 def _check_plan(plan, rid, direction=None, metric=None):

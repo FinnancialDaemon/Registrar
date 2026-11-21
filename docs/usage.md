@@ -173,6 +173,36 @@ Live filing starts with the Analysts outbox (a separate repo, `~/FinnancialDaemo
 
    A changed gate is a new row with a reason (`gate set` again); the latest row is in force and starts with no attestations. Replace `analysts-main` with your own instance id (see `registrar filing status`).
 
+### 3.4 Nightly hand-off and grading (`scripts/nightly.sh`, added 2026-11-21)
+
+One script runs, in order: `analysts --home H filing pending` (saved to `BUNDLES_DIR/bundle_<UTC>.json`; when the envelope count is 0, ingest and confirm are skipped), `registrar filing ingest --from BUNDLE --receipts-out BUNDLES_DIR/receipts_<UTC>.json`, `analysts --home H filing confirm --receipts-file RECEIPTS`, `registrar track`, `registrar label`. The first failing step stops the run with its exit code (a refused bundle is never confirmed). Running ingest from cron is your choice (registrar.md section 12 left it open); the script only automates the commands you would type.
+
+Configuration is environment only and nothing has a default: `ANALYSTS_BIN`, `REGISTRAR_BIN` (absolute paths of the two executables), `ANALYSTS_HOME`, `REGISTRAR_HOME`, `BUNDLES_DIR` (bundles and receipts are kept there, never deleted), and `REGISTRAR_DSN` (or its line in `$REGISTRAR_HOME/secrets/db.env`). A missing one refuses the run with its name. `--dry-run` prints the five steps and runs nothing. A lock directory `BUNDLES_DIR/.nightly.lock` refuses an overlapping run; a stale one (process gone) is reported and left for you to remove. Log lines carry a UTC timestamp. `registrar track` also needs the DataFeeder token (section 2).
+
+    # crontab: example, not a recommendation; the time and every path are your choice
+    # ANALYSTS_BIN=/path/to/Analysts/.venv/bin/analysts
+    # REGISTRAR_BIN=/path/to/Registrar/.venv/bin/registrar
+    # ANALYSTS_HOME=/path/to/.analysts
+    # REGISTRAR_HOME=/path/to/.registrar
+    # BUNDLES_DIR=/path/to/bundles
+    # 30 23 * * 1-5  /path/to/Registrar/scripts/nightly.sh >> /path/to/nightly.log 2>&1
+
+### 3.5 Real fills, by hand (`registrar order`, migration 0024, added 2026-11-21)
+
+A first slice of the real-order design (registrar.md section 5): the fills you executed by hand at the broker, each linked to a thesis. `REF` is a lineage id or `INSTANCE_ID:THESIS_ID`; the version relied on defaults to the lineage's representative (approved, else the final verdict, else the latest) and its `content_hash` is stored with the fill.
+
+    registrar order report --thesis REF [--version N] --kind entry|exit --side buy|sell --qty N --price P --at TIME [--fees F] [--broker B] [--note T]
+    registrar order void ID --reason T          # at a terminal only; a void is a new row, the fill stays visible as VOIDED
+    registrar order list [--thesis REF]
+
+Refused (nothing written): an entry side that does not follow the direction (long buys, short sells; an exit takes the other side), quantity or price not above 0, negative fees, more than 6 decimals, a time without a timezone (`2026-11-12T14:35:00Z` or `-05:00`), a time in the future or before the version was frozen, an exit larger than the quantity still open in the lineage (active entries minus active exits), and an identical active report (a retry cannot double-count). Not built yet: order rows with a status history (placed, partial, cancelled...), deviation codes, exit reasons, the Operator path with `--user-said`, `missing`, `report compare`.
+
+### 3.6 Weekly report (`registrar report weekly`, added 2026-11-21)
+
+    registrar report weekly [--days N] [--rule-version N]      # read-only, registrar_ro, plain text; N defaults to 7
+
+Sections: open shadow trades (state, entry, MFE/MAE), theses graded in the last N days (label, barrier, return, metric, counted or not), counts by origin, by Counsel's latest verdict and by `recommendation.action` (one representative version per lineage), and real fills beside the simulated result of the version relied on (real gross and net return on the closed quantity). The R-multiple is printed as `n/a`: labelling stores no risk per trade, so it is not computed. `thesis list --action enter|wait|avoid|none` filters on the representative version's `recommendation.action` and prints it as `action=...`.
+
 ## 4. How to get an advantage
 
 The advantage is not a clever predictor. It is knowing, with discipline, what does not work, so you act only on things that survived honest tests. Concrete practices:
@@ -215,7 +245,7 @@ The advantage is not a clever predictor. It is knowing, with discipline, what do
 - **Free delayed data** (about 15 minutes): fine for daily-bar research, not execution-grade. Costs are your stated slippage and commission, not measured fills.
 - **Provenance gap with Analysts:** the plan wants model, vendor, prompt version, lens and predictor code hash on every thesis. Format `analysts-outbox/1` carries only the lens name and version (optional) on a thesis, plus Counsel's model and vendor on the verdict. Requiring other fields refuses every thesis until Analysts adds them. Nothing was invented.
 - **Known open design items:** (a) CLOSED 2026-11-18: the holdout is opened once per (predictor, version, code hash, params hash); rows opened under the old version-keyed scheme (migration 0020) keep NULL hashes and open nothing; (b) CLOSED 2026-11-18: a held verdict now stays held until a human releases it (section 4a); (c) CLOSED 2026-11-18: `received_at` is stored as `client_received_at`, an unverified client claim (section 4a).
-- **Not built:** real-order reporting (`decide`, `report-*`), `missing`, scorecard and by-origin reports, export, REST/MCP, EventHub alerts, `predictor run` (the daily live predictor). The CLI lists exactly the commands in this page.
+- **Not built:** the full real-order design (orders with status history, deviation codes, exit reasons, the Operator path; only fills exist, section 3.5), `decide`, `missing`, scorecard, by-origin and compare reports, export, REST/MCP, EventHub alerts, `predictor run` (the daily live predictor). The CLI lists exactly the commands in this page.
 - Real trading (the engine in `~/agentic_trading`) stays frozen until a gate you set passes and you decide.
 
 ## 6. Troubleshooting
