@@ -145,13 +145,23 @@ def tamper_content(rs, i, fn, rehash=True):
         reseal_row(r)
 
 
+def _incomplete_plan(rs):
+    """Drop plan.entry (still required; stop/target are optional for excess_return) from version 1 and keep the later rows that carry its hash honest, so only the plan is wrong."""
+    old = next(x for x in rs if x["id"] == 1)["payload"]["content_hash"]
+    tamper_content(rs, 1, lambda c: c["plan"].pop("entry"))
+    new = next(x for x in rs if x["id"] == 1)["payload"]["content_hash"]
+    for x in rs:
+        if x["id"] != 1 and x["payload"].get("content_hash") == old:
+            x["payload"]["content_hash"] = new
+
+
 @pytest.mark.parametrize("name,mutate,match", [
     ("hash_mismatch", lambda rs: tamper_content(rs, 1, lambda c: c.update(claim="changed after the fact"), rehash=False), "content_hash"),
     ("analysis_request", lambda rs: tamper_content(rs, 1, lambda c: c.update(trigger={"kind": "analysis_request", "ref": "x"})), "analysis_request"),
     ("evidence_after_as_of", lambda rs: tamper_content(rs, 1, lambda c: c["evidence"][0].update(known_at="2026-11-10T14:30:00Z")), "known_at"),
     ("as_of_after_frozen", lambda rs: tamper_content(rs, 1, lambda c: c.update(as_of="2026-11-10T15:30:00Z")), "as_of"),
     ("no_evidence", lambda rs: tamper_content(rs, 1, lambda c: c.update(evidence=[])), "evidence"),
-    ("incomplete_plan", lambda rs: tamper_content(rs, 1, lambda c: c["plan"].pop("stop")), "plan"),
+    ("incomplete_plan", lambda rs: _incomplete_plan(rs), "plan"),
     ("origin_field_differs", lambda rs: rs[0]["payload"].update(origin="user"), "origin"),
     ("bad_direction", lambda rs: tamper_content(rs, 1, lambda c: c.update(direction="sideways")), "direction"),
     ("frozen_in_the_future", lambda rs: rs[0]["payload"].update(frozen_at="2026-12-01T00:00:00Z"), "frozen_at"),
