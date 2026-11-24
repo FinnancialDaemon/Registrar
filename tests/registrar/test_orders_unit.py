@@ -195,7 +195,8 @@ class _FakeConn:
     def execute(self, sql, args=()):
         self.log.append((" ".join(sql.split()), tuple(args)))
         res = {"id": 77, "lineage_id": 5} if "voids" not in sql or "INSERT" in sql else None
-        return type("R", (), {"fetchone": staticmethod(lambda: res)})()
+        return type("R", (), {"fetchone": staticmethod(lambda: res),
+                                  "fetchall": staticmethod(lambda: [])})()
 
 
 def test_void_takes_the_lineage_lock_like_report(monkeypatch):

@@ -169,10 +169,12 @@ def check_void_reason(reason) -> str:
 
 
 # ------------------------------------------------------------- database
-def _resolve(c, ref: str, version: int | None):
+def _resolve(c, ref: str, version: int | None, kind: str | None = None):
     """THESIS_REF = a lineage id or INSTANCE_ID:THESIS_ID. Default version:
     the lineage's representative (approved, else final verdict, else the
-    latest filed)."""
+    latest filed); for an EXIT, the version of the lineage's first active
+    entry fill (the representative can change, and an exit on another
+    version would split the weekly group)."""
     ref = (ref or "").strip()
     if ref.isdigit():
         lin = c.execute("SELECT id FROM registrar.lineages WHERE id = %s",
@@ -187,7 +189,18 @@ def _resolve(c, ref: str, version: int | None):
     if lin is None:
         raise OrderError(f"no thesis {ref}")
     lid = lin["id"]
-    if version is None:
+    v = None
+    if version is None and kind == "exit":
+        v = c.execute(
+            "SELECT v.* FROM registrar.real_fills f JOIN "
+            "registrar.thesis_versions v ON v.id = f.version_id WHERE "
+            "f.lineage_id = %s AND f.kind = 'entry' AND NOT EXISTS ("
+            "SELECT 1 FROM registrar.real_fill_voids x WHERE "
+            "x.real_fill_id = f.id) ORDER BY f.filled_at, f.id LIMIT 1",
+            (lid,)).fetchone()
+    if v is not None:
+        pass
+    elif version is None:
         v = c.execute("SELECT v.* FROM registrar.lineage_rep r JOIN "
                       "registrar.thesis_versions v ON v.id = r.version_id "
                       "WHERE r.lineage_id = %s", (lid,)).fetchone()
@@ -198,6 +211,21 @@ def _resolve(c, ref: str, version: int | None):
     if v is None:
         raise OrderError(f"thesis {ref} has no version {version}")
     return lid, v
+
+
+def _version_hint(c, lid, at) -> str:
+    try:
+        t = parse_time(at) if isinstance(at, str) else at
+        ok = [r["version"] for r in c.execute(
+            "SELECT version FROM registrar.thesis_versions WHERE "
+            "lineage_id = %s AND frozen_at <= %s ORDER BY version",
+            (lid, t)).fetchall()]
+    except Exception:  # noqa: BLE001
+        return ""
+    if not ok:
+        return "; no version of this thesis was frozen by then"
+    return ("; pass --version N to rely on a version frozen at or before "
+            "--at (versions: " + ", ".join(map(str, ok)) + ")")
 
 
 def _lock(c, lineage_id):
@@ -218,13 +246,18 @@ def report(dsn, *, thesis, kind, side, qty, price, at, fees="0",
            broker=None, note=None, version=None, argv=()) -> dict:
     with psycopg.connect(dsn, row_factory=dict_row) as c:
         with c.transaction():
-            lid, v = _resolve(c, thesis, version)
+            lid, v = _resolve(c, thesis, version, kind)
             _lock(c, lid)
-            fill = check_fill(direction=v["direction"],
-                              frozen_at=v["frozen_at"], now=clock.now(),
-                              kind=kind, side=side, qty=qty, price=price,
-                              at=at, fees=fees, broker=broker, note=note,
-                              rows=_rows(c, lid))
+            try:
+                fill = check_fill(direction=v["direction"],
+                                  frozen_at=v["frozen_at"], now=clock.now(),
+                                  kind=kind, side=side, qty=qty, price=price,
+                                  at=at, fees=fees, broker=broker, note=note,
+                                  rows=_rows(c, lid))
+            except OrderError as e:
+                if "before the version was frozen" not in str(e):
+                    raise
+                raise OrderError(str(e) + _version_hint(c, lid, at)) from e
             new = c.execute(
                 "INSERT INTO registrar.real_fills (lineage_id, version_id, "
                 "relied_content_hash, kind, side, quantity, price, "
@@ -250,6 +283,13 @@ def void(dsn, fill_id: int, reason: str) -> int:
             if c.execute("SELECT 1 FROM registrar.real_fill_voids WHERE "
                          "real_fill_id = %s", (fill_id,)).fetchone():
                 raise OrderError(f"fill {fill_id} is already voided")
+            rest = [r for r in _rows(c, f["lineage_id"])
+                    if r["id"] != fill_id]
+            left = open_quantity(rest)
+            if left < 0:
+                raise OrderError(
+                    f"voiding fill {fill_id} would leave the open quantity "
+                    f"at {left}: void the exits that rely on it first")
             return c.execute(
                 "INSERT INTO registrar.real_fill_voids (real_fill_id, "
                 "reason, os_user) VALUES (%s,%s,%s) RETURNING id",

@@ -22,6 +22,8 @@ from decimal import Decimal
 import psycopg
 from psycopg.rows import dict_row
 
+from . import clock
+
 RO_ROLE = "registrar_ro"
 NA = "n/a"
 R_NOTE = ("R-multiple: n/a (labelling no guarda el riesgo por operacion; "
@@ -238,7 +240,7 @@ def weekly(dsn: str, days: int = 7, rule_version: int | None = None) -> str:
             "SELECT max(version) AS v FROM registrar.rules").fetchone()["v"]
         a = {"rv": rv, "days": days}
         data = {
-            "days": days, "now": datetime.now(timezone.utc),
+            "days": days, "now": clock.now(),
             "rule_version": rv,
             "open": c.execute(OPEN_SQL, a).fetchall() if rv else [],
             "graded": c.execute(GRADED_SQL, a).fetchall() if rv else [],

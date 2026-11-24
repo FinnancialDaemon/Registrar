@@ -141,16 +141,18 @@ def test_empty_outbox_skips_ingest_and_confirm(env):
     assert steps(env) == ["pending", "track", "label"]
     assert "skip ingest and confirm" in r.stdout
     assert not list(Path(env["BUNDLES_DIR"]).glob("receipts_*"))
+    assert not list(Path(env["BUNDLES_DIR"]).glob("bundle_*"))
+    assert "empty bundle deleted" in r.stdout
 
 
 @pytest.mark.parametrize("fail,code,done", [
-    ("pending", 7, ["pending"]),
-    ("ingest", 5, ["pending", "ingest"]),
-    ("confirm", 7, ["pending", "ingest", "confirm"]),
-    ("track", 5, ["pending", "ingest", "confirm", "track"]),
+    ("pending", 7, ["pending", "track", "label"]),
+    ("ingest", 5, ["pending", "ingest", "track", "label"]),
+    ("confirm", 7, ["pending", "ingest", "confirm", "track", "label"]),
+    ("track", 5, ["pending", "ingest", "confirm", "track", "label"]),
     ("label", 5, ["pending", "ingest", "confirm", "track", "label"]),
 ])
-def test_a_failing_step_stops_the_run_with_its_code(env, fail, code, done):
+def test_a_failing_step_still_runs_track_and_label(env, fail, code, done):
     env["STUB_FAIL"] = fail
     r = run(env)
     assert r.returncode == code
@@ -232,13 +234,15 @@ def test_a_held_lock_prevents_overlap(env):
     assert calls(env) == [] and lock.exists()
 
 
-def test_a_stale_lock_is_reported_not_taken(env):
+def test_a_stale_lock_is_taken_over(env):
     lock = Path(env["BUNDLES_DIR"]) / ".nightly.lock"
     lock.mkdir()
     (lock / "pid").write_text("999999")
     r = run(env)
-    assert r.returncode == 1 and "stale lock" in r.stdout
-    assert calls(env) == [] and lock.exists()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "stale lock" in r.stdout and "taking it over" in r.stdout
+    assert steps(env) == ["pending", "ingest", "confirm", "track", "label"]
+    assert not lock.exists()
 
 
 def test_a_second_run_in_the_same_second_never_overwrites_a_bundle(env, tmp_path):

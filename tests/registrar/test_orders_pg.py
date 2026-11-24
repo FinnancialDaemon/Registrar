@@ -180,3 +180,40 @@ def test_cli_report_list_void(pg, inst, capsys, monkeypatch):
         argv = c.execute("SELECT argv FROM registrar.real_fills WHERE "
                          "id = %s", (fid,)).fetchone()[0]
     assert argv[:2] == ["order", "report"]
+
+
+def test_void_entry_with_active_exit_refused(pg, inst):
+    ref = f"{inst}:1"
+    e = rep(pg, thesis=ref)
+    x = rep(pg, thesis=ref, kind="exit", side="sell", qty="4", price="205",
+            at="2026-11-17T15:00:00Z")
+    with pytest.raises(O.OrderError, match="open quantity"):
+        O.void(pg["APP"], e["id"], "wrong entry")
+    O.void(pg["APP"], x["id"], "exit first")        # voiding an exit is fine
+    O.void(pg["APP"], e["id"], "now the entry")
+
+
+def test_exit_defaults_to_the_entry_version(pg, inst):
+    ref = f"{inst}:1"
+    e = rep(pg, thesis=ref, version=1)              # not the representative
+    assert e["version"] == 1
+    x = rep(pg, thesis=ref, kind="exit", side="sell", qty="4", price="205",
+            at="2026-11-17T15:00:00Z")
+    assert x["version"] == 1 and x["relied_content_hash"] == \
+        e["relied_content_hash"]
+
+
+def test_before_frozen_error_hints_at_version(pg, inst):
+    with connect(pg["RO"]) as c:
+        fz = c.execute(
+            "SELECT v.version, v.frozen_at FROM registrar.thesis_versions v "
+            "JOIN registrar.lineages l ON l.id = v.lineage_id WHERE "
+            "l.instance_id = %s AND l.source_thesis_id = 1 "
+            "ORDER BY v.version", (inst,)).fetchall()
+    assert len(fz) >= 2 and fz[0][1] < fz[1][1]
+    at = fz[0][1].astimezone(timezone.utc).isoformat()
+    with clock.frozen(NOW), pytest.raises(O.OrderError,
+                                          match=r"--version N.*1") as ei:
+        O.report(pg["APP"], thesis=f"{inst}:1", kind="entry", side="buy",
+                 qty="1", price="1", at=at)
+    assert "before the version was frozen" in str(ei.value)
