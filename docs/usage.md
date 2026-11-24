@@ -161,6 +161,8 @@ Live filing starts with the Analysts outbox (a separate repo, `~/FinnancialDaemo
        registrar track-record
        registrar track-record --origin analyst --replay-mode live_forward --min-sample 30
        registrar track-record --replay-mode historic_approx --predictor rule_v0
+       registrar track-record --by-analyst-version      # split live cohorts by the Analyst model/prompt version that wrote the counted version (old filings: unknown; refused with --replay-mode historic_approx)
+       # Deploy order for the Analyst version stamp (R-99): update this code, `registrar migrate` (0025), `registrar doctor`, and only then update Analysts; an older Registrar refuses bundles that carry `analyst_identity`.
 
    `live_forward` cohorts are grouped by rule version and origin and count one representative version per lineage; `historic_approx` cohorts are grouped by predictor and never merged with live. `--min-sample` can only be stricter than the one in your rules.
 

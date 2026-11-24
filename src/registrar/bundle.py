@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -26,6 +27,12 @@ PAYLOAD_KEYS = {
     "counsel_verdict": {"version", "content_hash", "verdict", "concerns", "reasoning", "model", "vendor", "at"},
     "lifecycle": {"to_state", "from_state", "version", "content_hash", "actor_role", "note", "at"},
 }
+# Keys a payload MAY carry besides its required set. `analyst_identity` (R-99) is the Analyst's stamp: outside `content`, so outside
+# content_hash; bundles from before it simply lack it (the version is then "unknown", never backfilled).
+OPTIONAL_PAYLOAD_KEYS = {"frozen_thesis": {"analyst_identity"}}
+IDENTITY_SOURCE = "person_declaration"
+IDENTITY_STATUSES = ("declared", "partial", "undeclared")
+IDENTITY_KEYS = {"status", "vendor", "model", "prompt_version", "prompt_sha256", "prompt_files", "source"}
 VERDICTS = ("approve", "require_changes", "reject")
 ROLES = ("analyst", "counsel", "operator")
 STATES = ("submitted_to_counsel", "disputed", "shelved", "withdrawn", "approved_by_counsel", "presented_to_user",
@@ -190,8 +197,10 @@ def _parse_row(r) -> Row:
     p = r["payload"]
     if not isinstance(p, dict):
         raise BundleRefused("payload must be an object", rid)
-    if set(p) != PAYLOAD_KEYS[r["kind"]]:
-        raise BundleRefused(f"payload keys of a {r['kind']} must be exactly {sorted(PAYLOAD_KEYS[r['kind']])}", rid)
+    need = PAYLOAD_KEYS[r["kind"]]
+    if not need <= set(p) <= need | OPTIONAL_PAYLOAD_KEYS.get(r["kind"], set()):
+        raise BundleRefused(f"payload keys of a {r['kind']} must be exactly {sorted(need)}"
+                            + (f" (plus optionally {sorted(OPTIONAL_PAYLOAD_KEYS[r['kind']])})" if r["kind"] in OPTIONAL_PAYLOAD_KEYS else ""), rid)
     if r["kind"] == "frozen_thesis" and p["thesis_id"] != r["thesis_id"]:
         raise BundleRefused(f"payload thesis_id {p['thesis_id']!r} differs from the row's {r['thesis_id']!r}", rid)
     if not _is_int(p["version"]) or p["version"] < 1:
@@ -216,6 +225,50 @@ def strip_quotes(content: dict) -> dict:
     for e in out.get("evidence", []):
         if isinstance(e, dict):
             e.pop("quote", None)
+    return out
+
+
+def _ident_text(v, what, rid, cap):
+    """Identity text: NFC-normalised; control characters, format characters (Cf) and line/paragraph separators are refused."""
+    if v is None:
+        return None
+    if not isinstance(v, str) or not v.strip():
+        raise BundleRefused(f"{what} must be non-empty text or null", rid)
+    v = unicodedata.normalize("NFC", v)
+    if len(v) > cap or any(unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") for ch in v):
+        raise BundleRefused(f"{what} must be plain text of at most {cap} characters (no control, format or line-separator characters)", rid)
+    return v
+
+
+def check_identity(ident, rid=None):
+    """The optional Analyst stamp: exactly the closed key set, the status rule (declared = vendor and model, partial = at least one of
+    vendor, model, prompt_version, undeclared = none: nothing is invented), a pinned source and a consistent prompt hash.
+    Returns a normalised copy."""
+    if not isinstance(ident, dict) or set(ident) != IDENTITY_KEYS:
+        raise BundleRefused(f"analyst_identity must be an object with exactly the keys {sorted(IDENTITY_KEYS)}", rid)
+    if ident["status"] not in IDENTITY_STATUSES:
+        raise BundleRefused(f"analyst_identity.status must be one of {', '.join(IDENTITY_STATUSES)}", rid)
+    out = dict(ident)
+    for k, cap in (("vendor", 40), ("model", 80), ("prompt_version", 80)):
+        out[k] = _ident_text(ident[k], f"analyst_identity.{k}", rid, cap)
+    given = [out[k] is not None for k in ("vendor", "model", "prompt_version")]
+    st = ident["status"]
+    if st == "undeclared" and any(given):
+        raise BundleRefused("analyst_identity is undeclared but carries a vendor, model or prompt_version", rid)
+    if st == "declared" and not (out["vendor"] and out["model"]):
+        raise BundleRefused("analyst_identity is declared but lacks a vendor or a model", rid)
+    if st == "partial" and not any(given):
+        raise BundleRefused("analyst_identity is partial but carries no vendor, model or prompt_version", rid)
+    sha = ident["prompt_sha256"]
+    if sha is not None and (not isinstance(sha, str) or not HEX64.match(sha)):
+        raise BundleRefused("analyst_identity.prompt_sha256 must be 64 lower-case hex characters or null", rid)
+    files = ident["prompt_files"]
+    if not isinstance(files, list) or len(files) > 20 or any(not isinstance(x, str) or not x or len(x) > 100 or CONTROL_RE.search(x) for x in files):
+        raise BundleRefused("analyst_identity.prompt_files must be a short list of file names", rid)
+    if (sha is None) != (not files):
+        raise BundleRefused("analyst_identity.prompt_sha256 and prompt_files go together: both set or both empty", rid)
+    if ident["source"] != IDENTITY_SOURCE:
+        raise BundleRefused(f"analyst_identity.source must be {IDENTITY_SOURCE!r}", rid)
     return out
 
 
@@ -247,6 +300,7 @@ def check_frozen(row: Row) -> dict:
         raise BundleRefused(f"origin {p['origin']!r} differs from content.origin {content.get('origin')!r}", rid)
     if not isinstance(p["shadow_track"], bool):
         raise BundleRefused("shadow_track must be a boolean", rid)
+    ident = check_identity(p["analyst_identity"], rid) if "analyst_identity" in p else None
     frozen_at = parse_time(p["frozen_at"], "frozen_at", rid)
     trig = content.get("trigger")
     if trig is not None:
@@ -317,7 +371,7 @@ def check_frozen(row: Row) -> dict:
         "data_quality": dq, "claim": content.get("claim") if isinstance(content.get("claim"), str) else None,
         "invalidation": content.get("invalidation") if isinstance(content.get("invalidation"), str) else None,
         "rationale": content.get("rationale") if isinstance(content.get("rationale"), str) else None,
-        "risks": content.get("risks"), "content": clean, "evidence": evidence,
+        "risks": content.get("risks"), "content": clean, "evidence": evidence, "analyst_identity": ident,
     }
 
 

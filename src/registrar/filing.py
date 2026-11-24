@@ -183,6 +183,12 @@ def _frozen(conn, b, row: Row, now, policy, res):
     for e in f["evidence"]:
         conn.execute("INSERT INTO registrar.evidence (version_id, source, ref, known_at, time_estimated, what) VALUES (%s,%s,%s,%s,%s,%s)",
                      (vid, e["source"], e["ref"], e["known_at"], e["time_estimated"], e["what"]))
+    ident = f["analyst_identity"]
+    if ident is not None:        # R-99: absent (an old bundle) stays absent; the version reads as "unknown", nothing is invented or back-filled
+        conn.execute("INSERT INTO registrar.version_analyst_identity (version_id, status, vendor, model, prompt_version, prompt_sha256, prompt_files, stamp_source) "
+                     "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                     (vid, ident["status"], ident["vendor"], ident["model"], ident["prompt_version"], ident["prompt_sha256"],
+                      Jsonb(ident["prompt_files"]), ident["source"]))
     # every filed version is shadow-tracked, whatever shadow_track says (false is recorded as an anomaly)
     conn.execute("INSERT INTO registrar.sim_orders (version_id, side) VALUES (%s,%s)", (vid, "buy" if f["direction"] == "long" else "sell"))
     _applied(res, b, row)

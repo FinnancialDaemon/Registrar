@@ -149,3 +149,12 @@ def test_cli_json_out_uses_ro_dsn_only(pg, seeded, monkeypatch, capsys):
     assert main(["track-record"]) == 1
     assert "registrar_ro only" in capsys.readouterr().out
     assert main(["track-record", "--origin", "robot"]) == 2
+
+
+def test_by_analyst_version_splits_cohorts_and_old_versions_are_unknown(pg, seeded):
+    """R-99: the seeded bundle predates the stamp, so every counted version is `unknown`; the split keeps n and never invents an identity."""
+    plain = T.track_record(pg["RO"], instance_id=seeded["inst"], replay_mode="live_forward", rule_version=seeded["v"])["cohorts"]
+    by = T.track_record(pg["RO"], instance_id=seeded["inst"], replay_mode="live_forward", rule_version=seeded["v"], by_analyst_version=True)["cohorts"]
+    assert all("analyst_identity" not in c for c in plain)
+    assert by and all(c["analyst_identity"]["status"] == "unknown" and c["analyst_identity"]["model"] is None for c in by)
+    assert sum(c["n_lineages"] for c in by) == sum(c["n_lineages"] for c in plain)

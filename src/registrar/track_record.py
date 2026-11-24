@@ -114,13 +114,24 @@ def _headline(c: dict, hit: int, miss: int, min_sample: int, z: Decimal) -> bool
     return True
 
 
-def live_cohorts(rows: list[dict], *, min_sample: int, z: Decimal = Z_DEFAULT) -> list[dict]:
-    """rows: one per counted lineage (registrar.counted_outcomes + the thesis metric, quality columns)."""
+IDENTITY_FIELDS = ("status", "vendor", "model", "prompt_version", "prompt_sha256")
+UNKNOWN_IDENTITY = {"status": "unknown", "vendor": None, "model": None, "prompt_version": None, "prompt_sha256": None}
+
+
+def _identity_key(r: dict) -> tuple:
+    ident = r.get("analyst_identity") or UNKNOWN_IDENTITY
+    return tuple("" if ident.get(f) is None else str(ident[f]) for f in IDENTITY_FIELDS)
+
+
+def live_cohorts(rows: list[dict], *, min_sample: int, z: Decimal = Z_DEFAULT, by_analyst: bool = False) -> list[dict]:
+    """rows: one per counted lineage (registrar.counted_outcomes + the thesis metric, quality columns).
+    by_analyst (R-99): also split by the Analyst version that wrote the counted version (status, vendor, model, prompt version, prompt hash);
+    versions filed before the stamp existed form the `unknown` group. Groups are never merged, so n is per Analyst version."""
     groups: dict[tuple, list] = {}
     for r in rows:
-        groups.setdefault((r["rule_version"], r["origin"]), []).append(r)
+        groups.setdefault((r["rule_version"], r["origin"], _identity_key(r) if by_analyst else ()), []).append(r)
     out = []
-    for (rv, origin), rws in sorted(groups.items()):
+    for (rv, origin, ik), rws in sorted(groups.items()):
         lab = lambda s: sum(r["label"] == s for r in rws)  # noqa: E731
         c = {"replay_mode": "live_forward", "rule_version": rv, "origin": origin, "n_lineages": len(rws),
              "labels": {k: lab(k) for k in ("hit", "miss", "not_triggered", "no_data") if lab(k)},
@@ -129,6 +140,8 @@ def live_cohorts(rows: list[dict], *, min_sample: int, z: Decimal = Z_DEFAULT) -
                          "with_data_quality_flags": sum(bool(r.get("data_quality_json")) for r in rws),
                          "bars_asof_latest": max((r["bars_asof"] for r in rws if r["bars_asof"]), default=None)},
              "provenance": provenance_summary(rws), "notice": NOTICE}
+        if by_analyst:
+            c["analyst_identity"] = {f: (v or None) for f, v in zip(IDENTITY_FIELDS, ik)}
         if _headline(c, lab("hit"), lab("miss"), min_sample, z):
             ex = [_d(r["metric_value"]) for r in rws if r["metric"] == "excess_return" and r["label"] in ("hit", "miss")
                   and r["metric_value"] is not None]
@@ -233,13 +246,15 @@ def resolve_min_sample(conn, rule_version: int | None = None) -> int:
 
 def track_record(dsn: str, *, origin: str | None = None, instance_id: str | None = None, subject: str | None = None,
                  rule_version: int | None = None, replay_mode: str | None = None, predictor_id: str | None = None,
-                 min_sample: int | None = None, provenance_present: list[str] | None = None) -> dict:
+                 min_sample: int | None = None, provenance_present: list[str] | None = None, by_analyst_version: bool = False) -> dict:
     """The read-only track record. `min_sample` normally comes from the rules row; an explicit larger-or-equal value may
     be passed to be stricter, a smaller one than the rules' own is refused."""
     if replay_mode is not None and replay_mode not in MODES:
         raise TrackRecordError(f"replay_mode must be one of {MODES}")
     if origin is not None and origin not in ("analyst", "user"):
         raise TrackRecordError("origin must be analyst or user")
+    if by_analyst_version and replay_mode == "historic_approx":
+        raise TrackRecordError("by_analyst_version applies to live_forward cohorts only: historic replays have no Analyst version")
     need = sorted(set(provenance_present or ()))
     if bad := [f for f in need if f not in PV.FIELDS]:
         raise TrackRecordError(f"provenance_present: unknown field(s) {bad}; allowed: {list(PV.FIELDS)}")
@@ -256,7 +271,7 @@ def track_record(dsn: str, *, origin: str | None = None, instance_id: str | None
             rows = [r for r in _live_rows(conn, origin, instance_id, subject, rule_version) if all(f in (r["provenance_present"] or {}) for f in need)]
             # live_forward = filed no later than the decision cutoff (the same rule `gate check` applies); a lineage ingested after
             # its simulated entry is hindsight: counted nowhere, only its number is shown
-            out["cohorts"] += live_cohorts([r for r in rows if r["live_forward"]], min_sample=ms)
+            out["cohorts"] += live_cohorts([r for r in rows if r["live_forward"]], min_sample=ms, by_analyst=by_analyst_version)
             out["not_live_forward_excluded"] = sum(not r["live_forward"] for r in rows)
             out["pending_counsel_lineages"] = conn.execute(
                 "SELECT count(*) AS n FROM registrar.lineage_rep WHERE NOT counted"
@@ -277,10 +292,13 @@ def _live_rows(conn, origin, instance_id, subject, rule_version) -> list[dict]:
     return conn.execute(
         "SELECT c.lineage_id, c.origin, c.basis, c.rule_version, c.label, c.metric_value, c.trade_ret_pct, c.adjustment, c.bars_asof,"
         " v.success_json->>'metric' AS metric, v.late_filed, (jsonb_array_length(v.data_quality_json) > 0) AS data_quality_json,"
-        " (t.decision_cutoff IS NOT NULL AND v.ingest_time <= t.decision_cutoff) AS live_forward, pv.present_json AS provenance_present"
+        " (t.decision_cutoff IS NOT NULL AND v.ingest_time <= t.decision_cutoff) AS live_forward, pv.present_json AS provenance_present,"
+        " CASE WHEN ai.status = 'unknown' THEN NULL ELSE jsonb_build_object('status', ai.status, 'vendor', ai.vendor, 'model', ai.model,"
+        " 'prompt_version', ai.prompt_version, 'prompt_sha256', ai.prompt_sha256) END AS analyst_identity"
         " FROM registrar.counted_outcomes c JOIN registrar.lineages l ON l.id = c.lineage_id"
         " JOIN registrar.thesis_versions v ON v.id = c.version_id"
         " LEFT JOIN registrar.version_provenance pv ON pv.version_id = c.version_id"
+        " LEFT JOIN registrar.version_analyst ai ON ai.version_id = c.version_id"
         " JOIN registrar.current_outcomes co ON co.version_id = c.version_id AND co.rule_version = c.rule_version"
         " JOIN registrar.tracking t ON t.id = co.tracking_id WHERE " + " AND ".join(where)
         + " ORDER BY c.lineage_id, c.rule_version", args).fetchall()

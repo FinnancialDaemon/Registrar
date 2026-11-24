@@ -59,6 +59,7 @@ def _parser() -> _Parser:
     tr.add_argument("--origin", choices=["analyst", "user"]); tr.add_argument("--instance"); tr.add_argument("--subject")
     tr.add_argument("--rule-version", type=int); tr.add_argument("--replay-mode", choices=["live_forward", "historic_approx"])
     tr.add_argument("--predictor"); tr.add_argument("--min-sample", type=int)
+    tr.add_argument("--by-analyst-version", action="store_true", help="split cohorts by the Analyst version (vendor, model, prompt version/hash) that wrote the counted version; unstamped old versions are `unknown`")
     tr.add_argument("--has-provenance", action="append", metavar="FIELD", help="only theses that carry this provenance field (repeatable)")
     o = sub.add_parser("order").add_subparsers(dest="sub", required=True, parser_class=_Parser)
     orp = o.add_parser("report")
@@ -149,7 +150,7 @@ def _run(ns, source) -> int:
             raise RuntimeError("set REGISTRAR_RO_DSN (registrar_ro connection string): env or <home>/secrets/db.env")
         print(json.dumps(TR.track_record(dsn, origin=ns.origin, instance_id=ns.instance, subject=ns.subject, rule_version=ns.rule_version,
                                          replay_mode=ns.replay_mode, predictor_id=ns.predictor, min_sample=ns.min_sample,
-                                         provenance_present=ns.has_provenance), sort_keys=True, indent=1))
+                                         provenance_present=ns.has_provenance, by_analyst_version=ns.by_analyst_version), sort_keys=True, indent=1))
         return 0
     if ns.cmd == "order":
         return _order(ns)
