@@ -130,18 +130,20 @@ Live filing starts with the Analysts outbox (a separate repo, `~/FinnancialDaemo
 1. **Rules (your politics for grading).** Write a JSON file with these keys, all required except the optional ones (nothing has a default): `slippage_bps`, `commission_per_order`, `notional`, `track_sessions` (list of integers), `adjustment` (a label for the corporate-action policy); optional `min_sample`, `max_ingest_lag_hours`, `provenance_required`. Example (example values, not a recommendation):
 
        {"slippage_bps": 5, "commission_per_order": 0, "notional": 1000, "track_sessions": [1, 5, 20, 60], "adjustment": "as_traded",
-        "min_sample": 30, "provenance_required": {"analyst": [], "user": []}}
+        "min_sample": 30, "provenance_required": {"analyst": [], "user": [], "earnings_filter": []}}
 
        registrar rules add --from ~/live_rules.json --note "initial example values"
        registrar rules show            # latest; add --all for the history
 
-   `provenance_required` has no default: without it every frozen thesis is refused at ingest. `{"analyst": [], "user": []}` is the explicit way to require nothing. Requiring a field the filing format cannot carry (analyst model, vendor, prompt version, predictor code hash) refuses every thesis of that origin until Analysts adds the field (section 5).
+   `provenance_required` has no default: without it every frozen thesis is refused at ingest. `{"analyst": [], "user": [], "earnings_filter": []}` is the explicit way to require nothing; `rules add` wants exactly those three keys, one per origin (`earnings_filter` = a pick of the earnings filter you sent for review, graded apart from your own ideas and the Analyst's). Requiring a field the filing format cannot carry (analyst model, vendor, prompt version, predictor code hash) refuses every thesis of that origin until Analysts adds the field (section 5).
+
+   **If your rules were added before `earnings_filter` existed** (two keys): they keep working for everything else, but a bundle holding a filter pick is refused as a whole (nothing stored, safe to retry) until you add a row with the third key. Update this code, `registrar migrate` (0026), `registrar doctor`; then `registrar rules show`, save the current values to a file, add `"earnings_filter": []` inside `provenance_required`, `registrar rules add --from FILE`; only then update Analysts. Do the rules step before the first pick is filed: while a bundle is refused, the other theses in it wait too, and a thesis filed after its entry is not counted as live. Note that a new rules row is a new rule version: the next `track` and `label` redo every filed version under it (added beside the old rows), and `track-record` shows each rule version separately (`--rule-version N` selects one).
 
 2. **Ingest.** A bundle file or a directory of `*.json` bundles. The whole bundle is one transaction: any tamper (hash mismatch, look-ahead, conflict) refuses all of it and stores nothing. Re-ingesting is idempotent. Receipts go back to Analysts for `analysts filing confirm`:
 
        registrar filing ingest --from ~/bundles/bundle_001.json --receipts-out ~/receipts_001.json
        registrar filing status
-       registrar thesis list --origin analyst
+       registrar thesis list --origin analyst          # or user, earnings_filter
 
 3. **Gate, BEFORE results exist** (section 4, practice 7). Copy `examples/gate_example.json`, replace every value with your own, then:
 
@@ -214,7 +216,7 @@ The advantage is not a clever predictor. It is knowing, with discipline, what do
 3. **Keep the holdout sealed until a final decision.** Tune on walk-forward only. Open the holdout once per predictor code hash + params hash, after freezing parameters; if it disappoints, treat the idea as failed, not as a reason to tune again (any code or params change is a new predictor and needs a new window).
 4. **Live-forward is the only evidence.** A replay can only reject ideas or suggest them. Whatever passes replay still has to survive months of `live_forward` filing, where the server stamps the time and nobody can backdate.
 5. **Compare the LLM against `rule_v0`.** An LLM earns trust only by beating the plain rule forward on the same universe and window ("no better than the rule" is a valid, recorded result). Do not replay an LLM over the past as evidence: it knows what followed.
-6. **Count each thesis once.** Hit rates use one version per lineage; do not read per-version numbers as independent evidence (rounds of Counsel multiply one idea). Group by `origin` (analyst vs user) to see who adds value: your own ideas included.
+6. **Count each thesis once.** Hit rates use one version per lineage; do not read per-version numbers as independent evidence (rounds of Counsel multiply one idea). Group by `origin` (analyst, user, earnings_filter) to see who adds value: your own ideas and the filter picks included. A gate scoped to `["analyst"]` counts the Analyst's ideas only.
 7. **Set the gate BEFORE looking at results.** `gate set` refuses to be used retroactively (`check` fails if the gate is newer than the first outcome). Fix thresholds when you are calm and have no result in view.
 8. **Judge Counsel by results.** Compare outcomes of approved versus rejected or disputed versions. A verdict that does not separate them is noise, however well argued. The verdict is checked as stored before the outcome.
 9. **Treat the track record as labelled input, not instruction.** It informs you; it does not decide for you and nobody (agent or code) acts on it. The weights you give it are yours.
@@ -268,6 +270,8 @@ The advantage is not a clever predictor. It is knowing, with discipline, what do
 | `FAIL: unknown predictor` | Only `rule_v0` and `null_random` exist. |
 | `filing ingest`: `BundleRefused` | The whole bundle was rejected (tamper, hash, look-ahead, missing provenance rule, `analysis_request`). Nothing was stored; read the message, regenerate the bundle in Analysts. |
 | `no provenance rule is stored` | Run `registrar rules add` with a `provenance_required` key (explicit empty lists are allowed). |
+| `has no provenance_required.earnings_filter` | Your latest rules row predates that origin. Add a row with the three keys (section 3.3 step 1), then ingest the same bundle again. |
+| `violates check constraint "lineages_origin_check"` | Migration 0026 is not applied: `registrar migrate`, then ingest the same bundle again. |
 | `missing rule(s)` | `rules add` requires `slippage_bps, commission_per_order, notional, track_sessions, adjustment`. |
 | `gate check` refuses | No gate row, or the gate was recorded after the first outcome. Use `gate set` before the next batch of outcomes. |
 | `registrar track`: `no DataFeeder token file at ...` | Issue a token with DataFeeder's own CLI and set `DATAFEEDER_TOKEN_FILE` (section 5). |

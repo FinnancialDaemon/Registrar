@@ -191,15 +191,33 @@ def test_connection_refused(tokfile):
 @pytest.mark.parametrize("body", [b"not json", b"[]", b'{"nobars": 1}', b'{"bars": "x"}', b'{"bars": [1]}',
                                   b'{"bars": [{"ts": "2026-11-10"}]}',
                                   b'{"bars": [{"ts": "bad", "open": 1, "high": 1, "low": 1, "close": 1}]}',
-                                  b'{"bars": [{"ts": "2026-11-10", "open": 1, "high": 1, "low": 5, "close": 1}]}',
-                                  b'{"bars": [{"ts": "2026-11-10", "open": "NaN", "high": 1, "low": 1, "close": 1}]}',
-                                  b'{"bars": [{"ts": "2026-11-10", "open": 0, "high": 1, "low": 1, "close": 1}]}'])
+                                  b'{"bars": [{"ts": "2026-11-10", "open": "NaN", "high": 1, "low": 1, "close": 1}]}'])
 def test_malformed_replies(feeder, tokfile, body):
     feeder.routes["/v1/bars/X"] = (200, body)
     feeder.routes["/v1/adjustments"] = (200, {"adjustments": []})
     with pytest.raises(PriceSourceError) as e:
         src(feeder, tokfile).series("X", date(2026, 11, 1), ASOF)
     assert SECRET not in str(e.value)
+
+
+@pytest.mark.parametrize("wrong", [{"open": 12, "high": 11, "low": 9, "close": 10},      # open above the high
+                                   {"open": 1, "high": 1, "low": 5, "close": 1},
+                                   {"open": 0, "high": 1, "low": 1, "close": 1}])
+def test_an_impossible_bar_is_left_out_and_named(feeder, tokfile, wrong):
+    good = bars_body()["bars"][1]
+    feeder.routes["/v1/bars/X"] = (200, bars_body([{"ts": "2026-11-10", **wrong}, good]))
+    feeder.routes["/v1/adjustments"] = (200, {"adjustments": []})
+    s = src(feeder, tokfile).series("X", date(2026, 11, 1), ASOF)
+    assert [b.date.isoformat() for b in s.bars] == ["2026-11-11"]
+    assert s.rejected == [date(2026, 11, 10)]
+
+
+def test_an_impossible_bar_before_the_start_is_ignored(feeder, tokfile):
+    old = {"ts": "2026-10-01", "open": 12, "high": 11, "low": 9, "close": 10}
+    feeder.routes["/v1/bars/X"] = (200, bars_body([old] + bars_body()["bars"]))
+    feeder.routes["/v1/adjustments"] = (200, {"adjustments": []})
+    s = src(feeder, tokfile).series("X", date(2026, 11, 1), ASOF)
+    assert len(s.bars) == 2 and s.rejected == []
 
 
 def test_malformed_adjustments_reply(feeder, tokfile):

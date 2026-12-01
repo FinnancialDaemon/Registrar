@@ -10,6 +10,9 @@ Contract of `PriceSource.series(symbol, start, asof)`:
     containing ONLY data known at `asof` (DataFeeder `asof`: ingest_time <= asof). An unknown symbol returns no bars.
   * splits: corporate splits inside the range (labelling.Split).
   * delisted: True when no bar will ever follow the last one.
+  * rejected: dates (from `start` on) whose bar is impossible (a price of 0 or less, or open/close outside low..high). They are
+    not in `bars`. A caller may go on only if it uses none of them (`registrar.track` refuses unless each is older than the
+    reference price).
   * bars_asof: a string stamping what the data was (e.g. the last bar date and the feeder's asof); stored on every result.
 """
 from __future__ import annotations
@@ -37,6 +40,7 @@ class Series:
     splits: list = field(default_factory=list)
     delisted: bool = False
     bars_asof: str = ""
+    rejected: list = field(default_factory=list)      # dates of impossible bars left out of `bars`; the tracker decides if they matter
 
 
 class PriceSource(Protocol):
@@ -136,16 +140,21 @@ class DataFeederSource:
         rows = body.get("bars")
         if not isinstance(rows, list):
             raise PriceSourceError(f"DataFeeder sent no bars list for {symbol}")
-        bars = []
+        bars, rejected = [], []
         for r in rows:
             try:
-                b = bar(str(r["ts"])[:10], *(Decimal(str(r[k])) for k in ("open", "high", "low", "close")))
-            except (KeyError, TypeError, ValueError, InvalidOperation, LabellingError):
+                day = date.fromisoformat(str(r["ts"])[:10])
+                px = [Decimal(str(r[k])) for k in ("open", "high", "low", "close")]
+            except (KeyError, TypeError, ValueError, InvalidOperation):
                 raise PriceSourceError(f"DataFeeder sent a malformed bar for {symbol}") from None
-            if not all(x.is_finite() for x in (b.open, b.high, b.low, b.close)):
+            if not all(x.is_finite() for x in px):
                 raise PriceSourceError(f"DataFeeder sent a non-finite price for {symbol}")
-            if b.date >= start:
-                bars.append(b)
+            if day < start:
+                continue
+            try:
+                bars.append(bar(day, *px))
+            except LabellingError:
+                rejected.append(day)
         bars.sort(key=lambda b: b.date)
         adj = self._get("/adjustments", {"symbol": symbol}, f"adjustments of {symbol}").get("adjustments")
         if not isinstance(adj, list):
@@ -161,7 +170,8 @@ class DataFeederSource:
                 raise PriceSourceError(f"{symbol} was re-adjusted (split) by DataFeeder on {det.date()}, after the earliest filing: "
                                        "bars and plan prices may be on different scales; not simulated")
         last = bars[-1].date.isoformat() if bars else "none"
-        return Series(bars=bars, splits=[], delisted=False, bars_asof=f"last_bar={last};asof={asof_s};quality={body.get('quality', 'n/a')}")
+        return Series(bars=bars, splits=[], delisted=False, bars_asof=f"last_bar={last};asof={asof_s};quality={body.get('quality', 'n/a')}",
+                      rejected=sorted(rejected))
 
 
 def default_source() -> PriceSource:

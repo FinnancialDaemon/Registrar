@@ -11,7 +11,7 @@ from registrar.cli import main
 from s4_helpers import CLOCK_INGEST, FakePrices, dumps, full, market, row, seal
 
 pytestmark = pytest.mark.postgres
-GOOD = {"slippage_bps": 5, "commission_per_order": 1, "notional": 1000, "track_sessions": [1, 5], "adjustment": "as_traded", "provenance_required": {"analyst": [], "user": []}}
+GOOD = {"slippage_bps": 5, "commission_per_order": 1, "notional": 1000, "track_sessions": [1, 5], "adjustment": "as_traded", "provenance_required": {"analyst": [], "user": [], "earnings_filter": []}}
 
 
 @pytest.fixture

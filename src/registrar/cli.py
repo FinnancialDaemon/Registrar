@@ -5,7 +5,7 @@
   filing status [--instance ID]
   gate release --instance ID --filing N --by NAME --reason TEXT    (a human at a terminal; releases a held verdict)
   rules show [--all] | add --from FILE [--note TEXT]
-  thesis list [--instance ID] [--origin analyst|user] [--subject S] [--action enter|wait|avoid|none]
+  thesis list [--instance ID] [--origin analyst|user|earnings_filter] [--subject S] [--action enter|wait|avoid|none]
   track [--rule-version N] [--rerun] [--instance ID]    simulate every filed version; cron, after the close
   label [--rule-version N] [--instance ID]               final labels into outcomes; cron, nightly
   order report --thesis REF [--version N] --kind entry|exit --side buy|sell --qty N --price P --at TIME [--fees F] [--broker B] [--note T]
@@ -51,12 +51,12 @@ def _parser() -> _Parser:
     ra = r.add_parser("add"); ra.add_argument("--from", dest="src", required=True); ra.add_argument("--note", default="")
     t = sub.add_parser("thesis").add_subparsers(dest="sub", required=True, parser_class=_Parser)
     tl = t.add_parser("list")
-    tl.add_argument("--instance"); tl.add_argument("--origin", choices=["analyst", "user"]); tl.add_argument("--subject")
+    tl.add_argument("--instance"); tl.add_argument("--origin", choices=list(B.ORIGINS)); tl.add_argument("--subject")
     tl.add_argument("--action", choices=["enter", "wait", "avoid", "none"],
                     help="the representative version's recommendation.action (none = the content has no recommendation)")
     gate.add_parser(sub, _Parser)  # S6: gate set|show|attest|release|check
     tr = sub.add_parser("track-record")  # S5: read-only, registrar_ro only, JSON out
-    tr.add_argument("--origin", choices=["analyst", "user"]); tr.add_argument("--instance"); tr.add_argument("--subject")
+    tr.add_argument("--origin", choices=list(B.ORIGINS)); tr.add_argument("--instance"); tr.add_argument("--subject")
     tr.add_argument("--rule-version", type=int); tr.add_argument("--replay-mode", choices=["live_forward", "historic_approx"])
     tr.add_argument("--predictor"); tr.add_argument("--min-sample", type=int)
     tr.add_argument("--by-analyst-version", action="store_true", help="split cohorts by the Analyst version (vendor, model, prompt version/hash) that wrote the counted version; unstamped old versions are `unknown`")
@@ -285,7 +285,7 @@ def _thesis_list(ns) -> int:
                              "(SELECT p.present_json FROM registrar.version_provenance p WHERE p.version_id = r.version_id), "
                              f"{action_sql} FROM registrar.lineage_rep r "
                              + ("WHERE " + " AND ".join(where) if where else "") + " ORDER BY r.lineage_id", a):
-            print(f"lineage {row[0]}  {row[1]}:{row[2]}  {row[3]:6} {row[4]:8} {row[5]:22} versions={row[6]}  "
+            print(f"lineage {row[0]}  {row[1]}:{row[2]}  {row[3]:6} {row[4]:15} {row[5]:22} versions={row[6]}  "
                   f"provenance={','.join(sorted(row[7])) if row[7] else 'absent'}  action={row[8] or 'none'}")
     return 0
 

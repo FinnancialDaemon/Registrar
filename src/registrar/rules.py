@@ -28,7 +28,9 @@ def _num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
-def validate(params) -> dict:
+def validate(params, *, stored: bool = False) -> dict:
+    """Strict by default (what `add` accepts). `stored=True` is for a row already in the database, whose provenance_required may
+    predate the origin `earnings_filter` (provenance.validate_rule)."""
     if not isinstance(params, dict):
         raise RulesError("rules must be a JSON object")
     if extra := set(params) - set(REQUIRED) - set(OPTIONAL):
@@ -51,7 +53,7 @@ def validate(params) -> dict:
         raise RulesError("max_ingest_lag_hours must be a number > 0")
     if "provenance_required" in params:
         try:
-            provenance.validate_rule(params["provenance_required"])
+            provenance.validate_rule(params["provenance_required"], stored=stored)
         except provenance.ProvenanceError as e:
             raise RulesError(str(e)) from None
     return params
@@ -74,7 +76,7 @@ def get(conn, version: int | None = None) -> tuple[int, dict]:
 
 
 def to_rule(version: int, params: dict) -> Rule:
-    p = validate(params)
+    p = validate(params, stored=True)
     D = lambda x: Decimal(str(x))  # noqa: E731
     return Rule(f"r{version}", D(p["slippage_bps"]), D(p["commission_per_order"]), D(p["notional"]),
                 tuple(p["track_sessions"]), p["adjustment"])

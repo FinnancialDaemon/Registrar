@@ -22,7 +22,7 @@ The live path (`registrar filing ingest`, `track`, `label`, `track-record`, `gat
 
 Registrar is a standalone service that keeps an honest record of trading theses for a prediction and analysis system. When a thesis is filed it stores the ticker, the time, the rationale,
 a structured plan (entry, exit, stop, target, time limit), Counsel's verdict, the benchmark and a snapshot of the evidence available at that moment. Entries are append-only.
-Theses arrive from the Analysts outbox as bundle files (the Registrar never opens the Analysts database). Every filed version is shadow-tracked automatically as a simulated order, whatever Counsel or you decide, hit rates count each thesis once, your own ideas are compared with the Analyst's (by origin), and a deterministic job grades realized prices point-in-time, so results never depend on an LLM's memory.
+Theses arrive from the Analysts outbox as bundle files (the Registrar never opens the Analysts database). Every filed version is shadow-tracked automatically as a simulated order, whatever Counsel or you decide, hit rates count each thesis once, your own ideas, the Analyst's and the earnings-filter picks you send for review are compared (by origin), and a deterministic job grades realized prices point-in-time, so results never depend on an LLM's memory.
 You place real orders by hand at the broker and report them (fills, status, fees, deviations, exit reason), through the Operator under your approval or the CLI; the Registrar then compares, per thesis, the simulated and your real result.
 It exists to answer with clean, forward-tested data: which signals, analysts and Counsel verdicts work, and whether your execution helped or hurt. It makes no predictions, places no orders and decides nothing.
 

@@ -18,7 +18,7 @@ Keep one permanent, honest record of what was thought and what was done, and gra
 - **(b) REAL orders, as the user reports them:** placed, filled, partial, cancelled, not executed, expired; with fill price, quantity, time, fees, deviations from the plan and exit reason.
 - **(c) The comparison, per thesis, of (a) and (b):** did the user's execution help or hurt.
 
-Over months this answers: which signals have predictive value; how good the Analyst is against a benchmark; **whether the user's own ideas do better or worse than the Analyst's (by origin)**; how good Counsel's verdicts are;
+Over months this answers: which signals have predictive value; how good the Analyst is against a benchmark; **whether the user's own ideas, the Analyst's and the earnings-filter picks the user sends for review do better or worse than each other (by origin)**; how good Counsel's verdicts are;
 how the user's execution compares with the plan; and what a model can learn (training set for the user's simulation idea).
 
 **Not filed, not graded:** `analysis_request` outputs. They are saved as reports in `analysts.db` (`analysts report save`), are never theses, never enter the outbox and never reach the Registrar. The Registrar refuses a filed thesis whose `trigger.kind` is `analysis_request` (defence in depth) and has no table for reports.
@@ -38,7 +38,7 @@ how the user's execution compares with the plan; and what a model can learn (tra
 ## 3. The flow and who may do what
 
 ```
-Analyst (LLM, read-only)  writes thesis + plan (drafts live in analysts.db; origin analyst|user)
+Analyst (LLM, read-only)  writes thesis + plan (drafts live in analysts.db; origin analyst|user|earnings_filter)
    --> request-counsel: version FROZEN, hash H, queued in the Analysts outbox (frozen_thesis row)
    --> Counsel (other vendor, max 2 revision rounds, holds the veto): approve | reject | require_changes   (verdict row queued, bound to version and hash)
    --> lifecycle moves queued (submitted_to_counsel, approved_by_counsel | disputed, shelved, withdrawn, presented_to_user, user_accepted | user_declined, expired)
@@ -87,7 +87,7 @@ Actor names are not in the rows and will not be added (final): `lifecycle` paylo
 | `payload` | object, per kind below |
 | `at` | UTC `YYYY-MM-DDTHH:MM:SSZ` (second resolution), the time the row was queued |
 
-**`frozen_thesis` payload** (written by `request-counsel`, one per frozen version): `thesis_id` (must equal the row's), `version` (integer from 1), `content_hash` (64 hex: SHA-256 of the canonical JSON of `content`: `json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`), `origin` (`analyst` or `user`; must equal `content.origin`),
+**`frozen_thesis` payload** (written by `request-counsel`, one per frozen version): `thesis_id` (must equal the row's), `version` (integer from 1), `content_hash` (64 hex: SHA-256 of the canonical JSON of `content`: `json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`), `origin` (`analyst`, `user` or `earnings_filter`; must equal `content.origin`),
 `content` (the thesis, below), `shadow_track` (always `true`; the Registrar tracks every filed version whatever the flag says and records an anomaly if it is not `true`), `frozen_at` (UTC time).
 
 **`content`** field by field and where the Registrar stores it:
@@ -97,7 +97,7 @@ Actor names are not in the rows and will not be added (final): `lifecycle` paylo
 | `subject` | one upper-case ticker | `lineages.subject`; all events' subject |
 | `instrument` | `stock` or `etf` | `thesis_versions.instrument` |
 | `direction` | `long` or `short` | `direction`; sign of every return |
-| `origin` | `analyst` or `user`, fixed for the lineage | `lineages.origin` (a later version with another origin is refused) |
+| `origin` | `analyst`, `user` or `earnings_filter` (section 18), fixed for the lineage | `lineages.origin` (a later version with another origin is refused) |
 | `claim`, `invalidation` (300), `rationale` (2000) | the Analyst's text | stored, labelled `llm_authored`, never scored, never published |
 | `horizon_sessions` | 1-60 | `horizon_sessions` (a tracking point) |
 | `benchmark` | one ticker (SPY or a sector ETF) | `benchmark` (the per-thesis benchmark; no benchmark map in `rules` any more) |
@@ -175,7 +175,7 @@ rules(version INT PK, params_json, created_at, note)                  -- the use
                                                                       -- min_sample, tie_rule ('stop_first'), max_ingest_lag_hours
 filings(id PK, source, outbox_id, kind, source_thesis_id, row_hash, row_at, bundle_sha256, client_received_at, status, reason, registrar_ref, UNIQUE(source, outbox_id))   -- section 3a
 filing_events(id, filing_id, at, status, reason)
-lineages(id PK, source, source_thesis_id, subject, origin CHECK analyst|user, first_filing_id, ingest_time, UNIQUE(source, source_thesis_id))
+lineages(id PK, source, source_thesis_id, subject, origin CHECK analyst|user|earnings_filter, first_filing_id, ingest_time, UNIQUE(source, source_thesis_id))
                                                                       -- THE THESIS: the unit counted in hit rates (section 6a)
 thesis_versions(id PK, lineage_id, version, filing_id, frozen_at, as_of, content_hash, subject, instrument, direction CHECK long|short, benchmark, horizon_sessions,
                 success_json, plan_json, confidence, edge_assessment NULL supported|weak|no_edge, trigger_kind NULL, trigger_ref NULL, lens_name NULL, lens_version NULL,
@@ -250,7 +250,7 @@ Counting the approved version also measures what the pipeline would actually hav
 
 **Label (my interpretation, change if wrong).** For each version the Registrar applies the thesis's own `success {metric, threshold_pct, window_sessions}` to the simulated entry: window starts at the entry fill, ends at the close `window_sessions` sessions later; `metric_value` = return (or excess return over the thesis's benchmark) in percent, sign-adjusted for direction (a short wins when the price falls); `hit` if `metric_value >= threshold_pct`, else `miss`; entry never triggered within `entry_window_sessions`: `not_triggered`; missing bars: `no_data`. The label is the market claim, independent of stop/target/exit; the trade result under the plan's barriers is stored separately (`trade_ret`, `barrier_hit`). `not_triggered` is reported with its count and is not a hit or a miss.
 
-**`registrar report by-origin [--rule-version N] [--since DATE] [--exclude-late]`** (lineages counted once), per origin `analyst` and `user`, and for `user` split by `edge_assessment` (`supported`, `weak`, `no_edge`):
+**`registrar report by-origin [--rule-version N] [--since DATE] [--exclude-late]`** (lineages counted once), per origin `analyst`, `user` and `earnings_filter` (never merged), and for `user` split by `edge_assessment` (`supported`, `weak`, `no_edge`):
 - lineages filed, `pending_counsel`, matured, `not_triggered`, hits and misses, hit rate with a Wilson interval, mean and median excess return, MFE/MAE medians;
 - Counsel mix: share approved, require_changes, rejected (representative's last verdict), average rounds used;
 - execution (taken or accepted lineages only): count with real orders, missed, mean execution quality, mean `slippage_bps_vs_plan`, mean entry delay;
@@ -261,6 +261,8 @@ User ideas that the Analyst found weak (`weak`, `no_edge`) are filed and shadow-
 
 Created **automatically at filing for every filed version**, whatever Counsel's verdict or the user's decision (approved, rejected, declined, shelved, withdrawn); not chosen by any agent. They live only in the Registrar and are filled by rules, never by a human.
 `simulate` runs the plan on daily bars (DataFeeder REST, `asof` = now), starting with the first regular session **after `frozen_at`** (a version frozen after the close starts next day), never the same-day past. Ingest itself is offline; `plan_refs` is computed by `simulate` (needs prices).
+
+**Impossible bars** (user decision 2026-11-30): a bar with a price of 0 or less, or an open or close outside low..high, is ignored only when it is older than the version's reference price (last close at or before `as_of`), for the subject and the benchmark; the job summary names it under `skipped_bars`. One on the reference date or later stops that version, as before. A bar that is not readable or not finite always stops it.
 - **Conditions** (a simulator reading of the Analysts vocabulary; Analysts only defines the shapes):
   `price_above/below L`: touched when the session's high/low crosses L; fill at L, or at the open if the session gaps through L. `close_above/below L`: true when the session close is beyond L; the fill is at the **next session's open** (the close is known only at the close).
   `pct_move_up/down p from last_close`: level = `plan_refs.price * (1 +/- p/100)`, then as `price_*`. `pct_move_* from entry` (stop, target, exit): level from the entry fill price, then as `price_*`. `pct` is read as percent (assumption, not verified).
@@ -282,7 +284,7 @@ registrar init                                    create REGISTRAR_HOME (default
 registrar rules show | add --from FILE            the user's politics; add creates a new version
 registrar filing ingest BUNDLE [--receipts-out FILE]    read an `analysts filing pending` bundle (section 3a); idempotent; prints receipts   (Operator path under approval, or user; not cron)
 registrar filing status [--instance INSTANCE_ID]          held and refused rows with reasons, counts, last ingest per source
-registrar thesis show THESIS_REF [--version N] | list [--subject S] [--origin analyst|user] [--edge supported|weak|no_edge] [--status STATE] [--verdict V] [--instance INSTANCE_ID] [--versions]
+registrar thesis show THESIS_REF [--version N] | list [--subject S] [--origin analyst|user|earnings_filter] [--edge supported|weak|no_edge] [--status STATE] [--verdict V] [--instance INSTANCE_ID] [--versions]
 registrar decide THESIS_REF --as taken|declined|set_aside --user-said "..."       the user's stance (audited)
 registrar report-order --thesis REF [--version N] --role entry|exit [--closes ORDER_ID] --symbol S --side buy|sell --qty Q --type market|limit|stop|stop_limit
                        [--limit-price P] [--stop-price P] --placed-at T [--broker B] [--account A] [--deviation-code C --deviation-note "..."] --user-said "..."
@@ -297,7 +299,7 @@ registrar track [--asof DATE]                     tracking, MFE/MAE; cron
 registrar label [--rule-version N]                outcomes for matured versions; cron
 registrar missing                                 accepted/taken lineages with no real order; real orders with no fill and an old status; fill sums above qty; held filings; lineages pending_counsel for long
 registrar report scorecard [--by origin|edge_assessment|confidence|trigger_kind|instrument|direction|subject|counsel_verdict|vendor|model|data_quality] [--origin O] [--rule-version N] [--exclude-late]   one line per lineage, counted once; always prints n and the small-sample flag
-registrar report by-origin [--rule-version N] [--since DATE] [--exclude-late]     hit rates and execution, analyst vs user, user split by edge_assessment (section 6a)
+registrar report by-origin [--rule-version N] [--since DATE] [--exclude-late]     hit rates and execution per origin, user split by edge_assessment (section 6a)
 registrar report compare THESIS_REF [--version N]  simulated vs real, side by side (section 6)
 registrar report execution [--by origin|...] [--origin O]    execution quality aggregated, counted once per lineage
 registrar report versions THESIS_REF | --all      per-version data of the Counsel rounds (labelled: per version, not counted)
@@ -402,7 +404,7 @@ From the user on 2026-11-10 (scope correction, "we did a drift"): this is a pred
 
 From the user on 2026-11-10 (second round, after the Analysts side was built):
 - **D9:** The filing format follows what Analysts actually produces (the outbox rows exported by `analysts filing pending`, receipts by `filing confirm`); the Registrar never opens `analysts.db` (section 3a, section 14).
-- **D10:** `origin` (`analyst` | `user`) is in the data model, the CLI filters and `report by-origin` compares hit rates and execution by origin; user ideas the Analyst found weak are filed and shadow-tracked like any other.
+- **D10:** `origin` (`analyst` | `user`; `earnings_filter` added 2026-11-27, section 18) is in the data model, the CLI filters and `report by-origin` compares hit rates and execution by origin; user ideas the Analyst found weak are filed and shadow-tracked like any other.
 - **D11:** Each thesis is counted once in hit rates, using the lineage rule of section 6a (latest Counsel-approved version, else the final disputed/shelved one); per-version data is kept for the analysis of Counsel rounds; shadow tracking runs per filed version and reports roll up per lineage. Reason: counting each version would multiply one idea and inflate the sample.
 - **D12:** Pruning of the Registrar's data is manual only; the Analysts working copy is pruned manually after receipts; nothing is deleted automatically.
 - **D13:** Analysis requests are reports, not theses: not filed, not graded.
@@ -474,7 +476,7 @@ Not built in S4 (still open): `decide`, real-order reporting, `missing`, reports
 
 ## 15b. Amendment 2026-11-18: S5 built (`track_record`, read-only)
 
-Module `registrar.track_record`, CLI `registrar track-record [--origin analyst|user] [--instance ID] [--subject S] [--rule-version N] [--replay-mode live_forward|historic_approx] [--predictor ID] [--min-sample N]` (JSON on stdout). No migration (the existing views are enough).
+Module `registrar.track_record`, CLI `registrar track-record [--origin analyst|user|earnings_filter] [--instance ID] [--subject S] [--rule-version N] [--replay-mode live_forward|historic_approx] [--predictor ID] [--min-sample N]` (JSON on stdout). No migration (the existing views are enough).
 - **Read-only by construction:** connects only with `REGISTRAR_RO_DSN` and refuses any connection whose `current_user` is not `registrar_ro`; the session is opened with `default_transaction_read_only=on`; the module contains SELECT statements only (a test parses it). Tests prove `registrar_ro` fails INSERT/UPDATE/DELETE/TRUNCATE/DDL on both schemas.
 - **Output per cohort:** `n_lineages` (live: one representative version per lineage via `counted_outcomes`; replay: one row per symbol and event day, highest run), `hit`/`miss`/`n_graded`, `hit_rate` with a Wilson interval, `expectancy_pct`, `excess_vs_benchmark` (live: mean of `metric_value` over graded lineages whose success metric is `excess_return`; replay: not stored, so `n/a`), `excess_vs_base_rate` (replay: against `null_random` on the same event dates; live: `n/a`, no live base-rate cohort exists), `rule_version`, `replay_mode`, `quality` (live: representative basis counts, adjustment labels, late-filed and data-quality-flag counts, latest `bars_asof`; replay: data_quality counts), and the string `labelled input, not an instruction` on the result and on every cohort. `pending_counsel_lineages` is listed beside, not counted.
 - **Modes never merged:** `live_forward` cohorts are grouped by (rule_version, origin); `historic_approx` cohorts by (predictor, version, source, params) and carry a label on every row. Replay cohorts are returned only when no `--origin/--instance/--rule-version` filter is given (those are live-record concepts).
@@ -487,7 +489,7 @@ Module `registrar.track_record`, CLI `registrar track-record [--origin analyst|u
 
 Code wins over the text above where they differ. Migration `0006_gate_provenance.sql` (tables `gate`, `gate_attestations`, `version_provenance`, all append-only by privilege and trigger; `gate.created_at` is set by a server trigger). The full account of the gate, its arithmetic and the rule "gate recorded before the first outcome it evaluates" is in `plan_postgres_predictor_eval.md` section 15.
 
-**Provenance and the Analysts format (mismatch, recorded here).** The plan asks for model, vendor, prompt version, Lens name and version and predictor code hash on every thesis. A `frozen_thesis` in `analysts-outbox/1` carries, of these, only `content.lens {name, version}` (optional; the Analyst records it only when a Lens file is set). Its `content` key set is closed, so there is no analyst model, analyst vendor or prompt version, and predictor output never travels in this format. The Counsel `model` and `vendor` ARE on the verdict row and `check_verdict` already refuses them empty, but a verdict is a separate row that may arrive later, so it cannot be a condition for filing the thesis. Nothing was invented. Enforcement is the stored rule `provenance_required` (`registrar rules add`; per origin a list of `lens_name, lens_version, analyst_model, analyst_vendor, prompt_version, predictor_code_hash`), with no default: without it a frozen thesis is refused, and `{"analyst": [], "user": []}` is the explicit, recorded way to require nothing. Requiring a field the format cannot carry refuses every thesis of that origin (the message names the gap). To enforce the full list, Analysts must first add those fields to the frozen content (a change on its side, not made).
+**Provenance and the Analysts format (mismatch, recorded here).** The plan asks for model, vendor, prompt version, Lens name and version and predictor code hash on every thesis. A `frozen_thesis` in `analysts-outbox/1` carries, of these, only `content.lens {name, version}` (optional; the Analyst records it only when a Lens file is set). Its `content` key set is closed, so there is no analyst model, analyst vendor or prompt version, and predictor output never travels in this format. The Counsel `model` and `vendor` ARE on the verdict row and `check_verdict` already refuses them empty, but a verdict is a separate row that may arrive later, so it cannot be a condition for filing the thesis. Nothing was invented. Enforcement is the stored rule `provenance_required` (`registrar rules add`; one key per origin (`analyst`, `user`, `earnings_filter`), each a list of `lens_name, lens_version, analyst_model, analyst_vendor, prompt_version, predictor_code_hash`), with no default: without it a frozen thesis is refused, and `{"analyst": [], "user": [], "earnings_filter": []}` is the explicit, recorded way to require nothing (older two-key rows: section 18). Requiring a field the format cannot carry refuses every thesis of that origin (the message names the gap). To enforce the full list, Analysts must first add those fields to the frozen content (a change on its side, not made).
 
 **Existing S4 tests** now state the provenance rule explicitly (`s4_helpers.add_rules`, enforcement off); there is no silent default anywhere.
 
@@ -499,3 +501,12 @@ Code wins over the text above where they differ.
 - **Real fills** (migration `0024_real_fills.sql`): `real_fills` (lineage, version relied on and its hash, kind entry|exit, side buy|sell, quantity and price numeric(18,6), filled_at, fees, broker, note, OS user, argv) and `real_fill_voids` (void by append, one per fill, reason required), view `active_real_fills`; append-only by privilege and trigger; a trigger checks that the version belongs to the lineage with that hash. CLI `registrar order report|void|list` (usage.md 3.5). This is a first slice of section 5: the `real_orders`/`real_status`/`real_notes`/`real_exits` tables, `--user-said` audit, the Operator path, `missing` and `report compare` are still not built. Deviation from section 4: a void is refused without a terminal (stdin), but there is no separate audit table; the fill row carries the OS user and the command.
 - **`registrar report weekly`** (module `registrar.weekly`, read-only like `track_record`; usage.md 3.6). No migration.
 
+## 18. Amendment 2026-11-27: third origin `earnings_filter`
+
+Code wins over the text above where they differ. User decision 2026-11-27: a pick of the earnings filter that the user sends for review is its own origin, `earnings_filter`, graded apart from `user` and `analyst`. The label is set on the Analysts side; the Registrar only checks and stores it.
+- **Same rules as the other origins:** no extra source or content requirement; fixed for the lineage; every version shadow-tracked; counted once; its own `track-record` cohort and filter, its own line in the weekly counts.
+- **Migration `0026_earnings_filter_origin.sql`** replaces the CHECK `lineages_origin_check` with the three values. No row is touched. One list in code, `bundle.ORIGINS`.
+- **Gate:** the scope is the user's stored row. A scope of `["analyst"]` (the shipped example and the user's profile) does not count filter picks.
+- **Rules rows.** `rules add` requires `provenance_required`, when present, to hold exactly the three keys. A row recorded earlier with `analyst` and `user` only stays readable: `track`, `label`, `track-record`, `gate check` and ingest of `analyst` and `user` theses behave as before under it.
+- **A filter pick under such a row is refused**, and with it the WHOLE bundle (the usual one-transaction rule): nothing is stored or archived and no receipt is issued, so the rows stay pending in Analysts. The message says to add a rules row with `earnings_filter`; the same bundle then ingests. Until then every other thesis, verdict and lifecycle row that travels in a bundle with the pick waits too, and a thesis filed after its decision cutoff is not `live_forward`.
+- **A new rules row is a new rule version:** `track` and `label` use the latest one by default, so they simulate and grade every filed version again under it (new rows beside the old ones), and `track-record` without `--rule-version` shows cohorts per rule version.

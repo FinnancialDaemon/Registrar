@@ -52,6 +52,19 @@ def reseal_row(r):
     return r
 
 
+def relabel(rs, origin):
+    """The same rows filed under another origin: content and payload origin changed, content hashes kept honest everywhere."""
+    out, hashes = copy.deepcopy(rs), {}
+    for r in out:
+        if r["kind"] == "frozen_thesis":
+            old = r["payload"]["content_hash"]
+            r["payload"]["origin"] = r["payload"]["content"]["origin"] = origin
+            hashes[old] = reseal_row(r)["payload"]["content_hash"]
+    for r in out:
+        r["payload"]["content_hash"] = hashes.get(r["payload"]["content_hash"], r["payload"]["content_hash"])
+    return out
+
+
 # ---------------------------------------------------------------------------------------------------- prices
 def sessions(start, n, skip=(date(2026, 11, 26),)):
     d, out = start, []
@@ -96,7 +109,7 @@ def market(extra_nvda=None):
 
 
 # ---------------------------------------------------------------------------------------------------- S6: rules with provenance
-PROV_OFF = {"analyst": [], "user": []}
+PROV_OFF = {"analyst": [], "user": [], "earnings_filter": []}
 GOOD_RULES = {"slippage_bps": 5, "commission_per_order": 1, "notional": 1000, "track_sessions": [1, 5], "adjustment": "as_traded"}
 
 

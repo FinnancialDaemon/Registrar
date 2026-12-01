@@ -199,7 +199,9 @@ def _check_provenance(f: dict, policy: dict, row_id: int) -> dict:
     rule = policy["provenance"]
     if rule is None:
         raise BundleRefused("no provenance rule is stored (rules.provenance_required): a frozen thesis cannot be filed until you state "
-                            "which provenance each origin must carry ([] for both is allowed, and is recorded)", row_id)
+                            "which provenance each origin must carry ([] for every origin is allowed, and is recorded)", row_id)
+    if f["origin"] not in rule:
+        raise BundleRefused(provenance.explain_unstated(f["origin"], policy["rule_version"]), row_id)
     present = provenance.extract(f)
     if absent := provenance.missing(f["origin"], present, rule):
         raise BundleRefused(provenance.explain(absent), row_id)

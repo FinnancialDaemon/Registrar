@@ -32,7 +32,7 @@ PASS, FAIL, INSUFFICIENT = "PASS", "FAIL", "INSUFFICIENT DATA"
 ATTESTED, NOT_ATTESTED = "ATTESTED", "NOT ATTESTED"
 ID_RE = re.compile(r"^[a-z0-9_]{1,60}\Z")
 TOP = {"note", "scope", "criteria"}
-ORIGINS = ("analyst", "user")
+ORIGINS = B.ORIGINS   # a scope may name any of them; which ones the gate counts is the user's row (no default)
 LIVE_FINAL = ("hit", "miss")
 
 

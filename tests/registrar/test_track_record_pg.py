@@ -35,7 +35,7 @@ def seeded(pg, tmp_path_factory):
         ingest(pg["APP"], dumps(seal(full()["pending"], inst)), home=home)
     backdate_ingest(pg["OWNER"], inst, CLOCK_INGEST)     # the server stamps ingest_time; the fixtures are dated in the past
     v = rules.add(pg["APP"], {"slippage_bps": 5, "commission_per_order": 1, "notional": 1000, "track_sessions": [1, 5],
-                              "adjustment": "as_traded", "min_sample": 1, "provenance_required": {"analyst": [], "user": []}}, note="test example")
+                              "adjustment": "as_traded", "min_sample": 1, "provenance_required": {"analyst": [], "user": [], "earnings_filter": []}}, note="test example")
     asof = datetime(2026, 12, 8, 22, 0, tzinfo=timezone.utc)
     track.run_track(pg["APP"], FakePrices(market()), now=asof)
     track.run_label(pg["APP"], now=asof)

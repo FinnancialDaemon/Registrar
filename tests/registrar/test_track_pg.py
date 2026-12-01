@@ -1,6 +1,6 @@
 """The shadow tracker on real Postgres: tracking, outcomes, reruns, job_runs, verdict timing, counting once."""
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -10,7 +10,7 @@ from registrar.filing import ingest
 from s4_helpers import backdate_verdicts, CLOCK_INGEST, FakePrices, add_rules, dumps, flat, full, market, reseal_row, row, seal, sessions
 
 pytestmark = pytest.mark.postgres
-GOOD = {"slippage_bps": 5, "commission_per_order": 1, "notional": 1000, "track_sessions": [1, 5], "adjustment": "as_traded", "provenance_required": {"analyst": [], "user": []}}
+GOOD = {"slippage_bps": 5, "commission_per_order": 1, "notional": 1000, "track_sessions": [1, 5], "adjustment": "as_traded", "provenance_required": {"analyst": [], "user": [], "earnings_filter": []}}
 U = lambda *a: datetime(*a, tzinfo=timezone.utc)  # noqa: E731
 
 
@@ -164,6 +164,54 @@ def test_source_failure_is_partial_and_writes_nothing_wrong(world):
     st = q(pg, "SELECT status FROM registrar.job_runs WHERE detail->>'instance_id'=%s AND job='track'", inst)
     assert st == [("partial",)]
     assert (2, 1) not in versions(pg, inst, rv)
+
+
+class Rejecting(FakePrices):
+    """The market, with the named dates of one symbol reported as impossible (left out of the bars)."""
+
+    def __init__(self, data, symbol, pick):
+        super().__init__(data)
+        self.symbol, self.pick = symbol, pick
+
+    def series(self, symbol, start, asof):
+        s = super().series(symbol, start, asof)
+        if symbol == self.symbol:
+            gone = self.pick(sorted(b.date for b in s.bars))
+            s.bars = [b for b in s.bars if b.date not in gone]
+            s.rejected = sorted(gone)
+        return s
+
+
+def _as_of_dates(pg, inst, subject):
+    return [r[0].astimezone(timezone.utc).date() for r in q(
+        pg, "SELECT v.as_of FROM registrar.thesis_versions v JOIN registrar.lineages l ON l.id=v.lineage_id "
+            "WHERE l.instance_id=%s AND v.subject=%s", inst, subject)]
+
+
+def test_an_impossible_bar_older_than_the_reference_price_is_skipped_and_noted(world):
+    pg, inst, rv = world
+    prices = Rejecting(market(), "AAPL", lambda days: [days[0] - timedelta(days=7)])      # a week before every reference bar
+    res = tk(pg, inst, rv, prices, U(2026, 12, 8, 22, 0))
+    assert res["errors"] == 0 and res["written"] == 3
+    assert res["skipped_bars"] == [f"AAPL {prices.pick(sorted(b.date for b in market()['AAPL']))[0].isoformat()}"]
+    detail = q(pg, "SELECT detail FROM registrar.job_runs WHERE detail->>'instance_id'=%s AND job='track'", inst)[0][0]
+    assert detail["skipped_bars"] == res["skipped_bars"]
+
+
+@pytest.mark.parametrize("which", ["the reference bar", "a later bar"])
+def test_an_impossible_bar_that_grading_would_use_still_stops_that_version(world, which):
+    pg, inst, rv = world
+    first_as_of = min(_as_of_dates(pg, inst, "AAPL"))
+
+    def pick(days):
+        before = [d for d in days if d < first_as_of]
+        return [before[-1]] if which == "the reference bar" else [days[-1]]
+
+    res = tk(pg, inst, rv, Rejecting(market(), "AAPL", pick), U(2026, 12, 8, 22, 0))
+    assert res["errors"] == 1 and res["written"] == 2
+    assert (2, 1) not in versions(pg, inst, rv)
+    errors = q(pg, "SELECT detail->'errors_sample' FROM registrar.job_runs WHERE detail->>'instance_id'=%s AND job='track'", inst)[0][0]
+    assert "malformed bar for AAPL" in errors[0]
 
 
 def test_delisted_with_no_bars_is_no_data_and_labelled(world):

@@ -72,7 +72,7 @@ def test_series_cache_does_not_truncate_an_earlier_as_of(pg, temp_home):
     early["payload"]["thesis_id"] = 2
     with clock.frozen(U(2026, 11, 25, 20, 0)):
         ingest(pg["APP"], dumps(seal([late, early], inst)), home=temp_home)
-    rv = rules.add(pg["APP"], {**GOOD_RULES, "provenance_required": {"analyst": [], "user": []}}, note="test example")
+    rv = rules.add(pg["APP"], {**GOOD_RULES, "provenance_required": {"analyst": [], "user": [], "earnings_filter": []}}, note="test example")
     res = track.run_track(pg["APP"], StartAwarePrices(market()), rule_version=rv, now=U(2026, 11, 25, 22, 0), instance_id=inst)
     assert res["errors"] == 0
     with connect(pg["RO"]) as q:
@@ -89,7 +89,7 @@ def test_track_record_leaves_out_lineages_filed_after_the_decision_cutoff(pg, te
     inst = "an-" + uuid.uuid4().hex
     with clock.frozen(U(2026, 11, 20, 12, 0)):          # the entry fill was Nov 12: this filing is late by days
         ingest(pg["APP"], dumps(seal(full()["pending"], inst)), home=temp_home)
-    rv = rules.add(pg["APP"], {**GOOD_RULES, "min_sample": 1, "provenance_required": {"analyst": [], "user": []}}, note="test example")
+    rv = rules.add(pg["APP"], {**GOOD_RULES, "min_sample": 1, "provenance_required": {"analyst": [], "user": [], "earnings_filter": []}}, note="test example")
     asof = U(2026, 12, 8, 22, 0)
     track.run_track(pg["APP"], FakePrices(market()), rule_version=rv, now=asof, instance_id=inst)
     track.run_label(pg["APP"], rule_version=rv, now=asof, instance_id=inst)

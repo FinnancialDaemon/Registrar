@@ -241,7 +241,7 @@ def resolve_min_sample(conn, rule_version: int | None = None) -> int:
     ms = row["params"].get("min_sample")
     if ms is None:
         raise TrackRecordError(f"rules version {row['version']} has no min_sample: add a rules row with min_sample (yours, no default)")
-    return int(R.validate(row["params"])["min_sample"])
+    return int(R.validate(row["params"], stored=True)["min_sample"])
 
 
 def track_record(dsn: str, *, origin: str | None = None, instance_id: str | None = None, subject: str | None = None,
@@ -251,8 +251,8 @@ def track_record(dsn: str, *, origin: str | None = None, instance_id: str | None
     be passed to be stricter, a smaller one than the rules' own is refused."""
     if replay_mode is not None and replay_mode not in MODES:
         raise TrackRecordError(f"replay_mode must be one of {MODES}")
-    if origin is not None and origin not in ("analyst", "user"):
-        raise TrackRecordError("origin must be analyst or user")
+    if origin is not None and origin not in PV.ORIGINS:
+        raise TrackRecordError(f"origin must be one of {', '.join(PV.ORIGINS)}")
     if by_analyst_version and replay_mode == "historic_approx":
         raise TrackRecordError("by_analyst_version applies to live_forward cohorts only: historic replays have no Analyst version")
     need = sorted(set(provenance_present or ()))

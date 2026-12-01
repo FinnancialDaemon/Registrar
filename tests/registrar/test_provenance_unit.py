@@ -8,12 +8,14 @@ BASE = {"slippage_bps": 5, "commission_per_order": 1, "notional": 1000, "track_s
 
 
 def test_rule_shape_validated():
-    rules.validate({**BASE, "provenance_required": {"analyst": ["lens_name"], "user": []}})
-    rules.validate({**BASE, "provenance_required": {"analyst": [], "user": []}})       # explicit off is allowed, and recorded
-    for bad in ({"analyst": []}, {"analyst": [], "user": ["nope"]}, {"analyst": "lens_name", "user": []}, [], {"analyst": [], "user": [], "x": []},
-                {"analyst": ["lens_name", "lens_name"], "user": []}):
-        with pytest.raises(rules.RulesError):
-            rules.validate({**BASE, "provenance_required": bad})
+    rules.validate({**BASE, "provenance_required": {"analyst": ["lens_name"], "user": [], "earnings_filter": []}})
+    rules.validate({**BASE, "provenance_required": {"analyst": [], "user": [], "earnings_filter": []}})   # explicit off is allowed, and recorded
+    off = {"user": [], "earnings_filter": []}
+    for bad in ({"analyst": []}, {**off, "analyst": [], "user": ["nope"]}, {**off, "analyst": "lens_name"}, [], {**off, "analyst": [], "x": []},
+                {**off, "analyst": ["lens_name", "lens_name"]}):
+        for stored in (False, True):
+            with pytest.raises(rules.RulesError):
+                rules.validate({**BASE, "provenance_required": bad}, stored=stored)
 
 
 def test_no_default_rule_in_code():
@@ -30,7 +32,7 @@ def test_extract_reads_only_what_the_format_carries():
 
 
 def test_missing_lists_required_fields_absent():
-    rule = {"analyst": ["lens_name", "prompt_version"], "user": []}
+    rule = {"analyst": ["lens_name", "prompt_version"], "user": [], "earnings_filter": []}
     assert provenance.missing("analyst", {"lens_name": "g"}, rule) == ["prompt_version"]
     assert provenance.missing("user", {}, rule) == []
     assert provenance.missing("analyst", {"lens_name": "g"}, {"analyst": ["lens_name"], "user": []}) == []

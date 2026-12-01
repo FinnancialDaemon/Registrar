@@ -53,7 +53,7 @@ def test_explicit_empty_rule_applies_and_is_recorded(pg, temp_home):
 
 
 def test_missing_lens_refuses_the_whole_bundle(pg, temp_home):
-    add_rules(pg["APP"], {"analyst": ["lens_name", "lens_version"], "user": []})
+    add_rules(pg["APP"], {"analyst": ["lens_name", "lens_version"], "user": [], "earnings_filter": []})
     inst = "an-" + uuid.uuid4().hex
     with pytest.raises(BundleRefused, match="lens_name") as e:
         go(pg, temp_home, full()["pending"], inst)         # the first thesis lacks a lens: nothing at all is written, not even the user thesis
@@ -63,7 +63,7 @@ def test_missing_lens_refuses_the_whole_bundle(pg, temp_home):
 
 
 def test_lens_present_is_stored_as_provenance(pg, temp_home):
-    rv = add_rules(pg["APP"], {"analyst": ["lens_name", "lens_version"], "user": []})
+    rv = add_rules(pg["APP"], {"analyst": ["lens_name", "lens_version"], "user": [], "earnings_filter": []})
     r, inst = go(pg, temp_home, [with_lens(row(1))])
     assert r.applied == [1]
     got = q(pg, "SELECT p.rule_version, p.required_json, p.present_json FROM registrar.version_provenance p JOIN registrar.thesis_versions v ON v.id=p.version_id "
@@ -74,7 +74,7 @@ def test_lens_present_is_stored_as_provenance(pg, temp_home):
 def test_fields_the_format_does_not_carry_refuse_with_the_gap_named(pg, temp_home):
     """analyst model/vendor, prompt version and predictor code hash are not in analysts-outbox/1: requiring them refuses every
     analyst thesis, and the message says the format cannot carry them (nothing is invented)."""
-    add_rules(pg["APP"], {"analyst": ["analyst_model", "prompt_version"], "user": []})
+    add_rules(pg["APP"], {"analyst": ["analyst_model", "prompt_version"], "user": [], "earnings_filter": []})
     inst = "an-" + uuid.uuid4().hex
     with pytest.raises(BundleRefused, match="not carried by analysts-outbox/1"):
         go(pg, temp_home, [with_lens(row(1))], inst)
@@ -82,16 +82,16 @@ def test_fields_the_format_does_not_carry_refuse_with_the_gap_named(pg, temp_hom
 
 
 def test_rule_is_per_origin(pg, temp_home):
-    add_rules(pg["APP"], {"analyst": ["lens_name"], "user": []})
+    add_rules(pg["APP"], {"analyst": ["lens_name"], "user": [], "earnings_filter": []})
     r, inst = go(pg, temp_home, [row(11)])                    # a user-origin thesis, no lens, user rule empty
     assert r.applied == [11]
-    add_rules(pg["APP"], {"analyst": [], "user": ["lens_name"]})
+    add_rules(pg["APP"], {"analyst": [], "user": ["lens_name"], "earnings_filter": []})
     with pytest.raises(BundleRefused, match="lens_name"):
         go(pg, temp_home, [row(11)])
 
 
 def test_latest_rules_row_governs(pg, temp_home):
-    add_rules(pg["APP"], {"analyst": ["lens_name"], "user": []})
+    add_rules(pg["APP"], {"analyst": ["lens_name"], "user": [], "earnings_filter": []})
     with pytest.raises(BundleRefused):
         go(pg, temp_home, [row(1)])
     add_rules(pg["APP"])                                       # a new row, explicit off
@@ -100,7 +100,7 @@ def test_latest_rules_row_governs(pg, temp_home):
 
 
 def test_verdict_only_bundle_needs_no_provenance_rule_but_still_needs_model_and_vendor(pg, temp_home):
-    add_rules(pg["APP"], {"analyst": ["lens_name"], "user": []})
+    add_rules(pg["APP"], {"analyst": ["lens_name"], "user": [], "earnings_filter": []})
     r, inst = go(pg, temp_home, [row(3)])                      # held: its version is not filed; no thesis, no provenance check
     assert r.held and not r.applied
     bad = row(3)

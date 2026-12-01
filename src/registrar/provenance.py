@@ -9,20 +9,25 @@ theses do not travel in this format at all. Those four names are in FIELDS so a 
 every thesis of that origin with a message naming the gap. Nothing is guessed, inferred or filled in."""
 from __future__ import annotations
 
+from .bundle import ORIGINS
+
 FIELDS = ("lens_name", "lens_version", "analyst_model", "analyst_vendor", "prompt_version", "predictor_code_hash")
 CARRIED = ("lens_name", "lens_version")
-ORIGINS = ("analyst", "user")
+LEGACY_ORIGINS = ("analyst", "user")  # the keys of a rules row recorded before `earnings_filter` existed
 
 
 class ProvenanceError(ValueError):
     pass
 
 
-def validate_rule(v) -> dict:
-    """{"analyst": [fields], "user": [fields]}: both origins stated (an empty list is an explicit, recorded 'no requirement')."""
-    if not isinstance(v, dict) or set(v) != set(ORIGINS):
+def validate_rule(v, *, stored: bool = False) -> dict:
+    """{origin: [fields]}: a new rules row states every origin (an empty list is an explicit, recorded 'no requirement'). With
+    `stored`, a row already recorded may instead hold only the two older keys: it stays readable and applies to those two as before,
+    and ingest refuses a thesis of an origin it does not state."""
+    shapes = (ORIGINS, LEGACY_ORIGINS) if stored else (ORIGINS,)
+    if not isinstance(v, dict) or all(set(v) != set(s) for s in shapes):
         raise ProvenanceError(f"provenance_required must be an object with exactly the keys {list(ORIGINS)} (each a list of fields; [] = none required)")
-    for origin in ORIGINS:
+    for origin in (o for o in ORIGINS if o in v):
         fields = v[origin]
         if not isinstance(fields, list) or any(not isinstance(f, str) for f in fields):
             raise ProvenanceError(f"provenance_required.{origin} must be a list of field names")
@@ -54,3 +59,10 @@ def explain(absent: list[str]) -> str:
         msg += (f" ({', '.join(gap)} not carried by analysts-outbox/1: the format has no such field, so a rule requiring "
                 "it refuses every thesis of that origin; relax the rule or extend the format)")
     return msg
+
+
+def explain_unstated(origin: str, rule_version: int) -> str:
+    return (f"rules version {rule_version} has no provenance_required.{origin} (recorded before that origin existed), so this {origin} "
+            "thesis cannot be filed; the whole bundle is refused and nothing of it was stored. Run `registrar rules show`, save those "
+            f'values to a file, add "{origin}": [] (or the fields you require) to provenance_required, run '
+            "`registrar rules add --from FILE`, then ingest the same bundle again")

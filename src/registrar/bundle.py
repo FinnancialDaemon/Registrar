@@ -38,7 +38,8 @@ ROLES = ("analyst", "counsel", "operator")
 STATES = ("submitted_to_counsel", "disputed", "shelved", "withdrawn", "approved_by_counsel", "presented_to_user",
           "user_accepted", "user_declined", "expired")
 FROM_STATES = STATES + ("draft", "revising")
-ORIGINS = ("analyst", "user")
+# who the idea came from, one per lineage; the one list the whole Registrar validates against (the database CHECK: migration 0026)
+ORIGINS = ("analyst", "user", "earnings_filter")
 INSTRUMENTS = ("stock", "etf")
 DIRECTIONS = ("long", "short")
 SOURCES = ("datafeeder", "newsfeeder", "eventhub")
@@ -295,7 +296,7 @@ def check_frozen(row: Row) -> dict:
     if "earnings" in content:
         check_earnings(content["earnings"], rid)
     if p["origin"] not in ORIGINS:
-        raise BundleRefused("origin must be analyst or user", rid)
+        raise BundleRefused(f"origin must be one of {', '.join(ORIGINS)}", rid)
     if content.get("origin") != p["origin"]:
         raise BundleRefused(f"origin {p['origin']!r} differs from content.origin {content.get('origin')!r}", rid)
     if not isinstance(p["shadow_track"], bool):

@@ -16,7 +16,7 @@ from s4_helpers import (CLOCK_INGEST, FakePrices, add_rules, backdate_verdicts, 
 pytestmark = pytest.mark.postgres
 U = lambda *a: datetime(*a, tzinfo=timezone.utc)  # noqa: E731
 GOOD = {"slippage_bps": 5, "commission_per_order": 1, "notional": 1000, "track_sessions": [1, 5], "adjustment": "as_traded",
-        "provenance_required": {"analyst": [], "user": []}}
+        "provenance_required": {"analyst": [], "user": [], "earnings_filter": []}}
 INS = ("INSERT INTO registrar.counsel_verdicts (version_id, filing_id, round, at, verdict, model, vendor, content_hash) "
        "VALUES (%s,%s,%s,now(),'approve','m','v',repeat('a',64))")
 

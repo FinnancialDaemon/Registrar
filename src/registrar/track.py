@@ -21,6 +21,7 @@ from labelling import LabellingError, Success, simulate
 
 from . import bundle as B
 from . import clock, rules
+from .prices import PriceSourceError
 
 NY = ZoneInfo("America/New_York")
 OPEN, CLOSE = time(9, 30), time(16, 0)
@@ -42,6 +43,18 @@ def ref_price(bars, as_of: datetime):
     """The last bar whose regular-session close (16:00 ET) is at or before `as_of`, else None."""
     ok = [b for b in bars if _utc(b.date, CLOSE) <= as_of]
     return max(ok, key=lambda b: b.date) if ok else None
+
+
+def _skippable(symbol: str, series, as_of: datetime) -> list[str]:
+    """The impossible bars of `series` that this version may ignore, named. Only bars older than its reference price are
+    ignored: the reference bar and every later one are what grading reads, so one of those missing stops the version."""
+    if not series.rejected:
+        return []
+    ref = ref_price(series.bars, as_of)
+    used = [d for d in series.rejected if ref is None or d >= ref.date]
+    if used:
+        raise PriceSourceError(f"DataFeeder sent a malformed bar for {symbol} on {used[0]}, which grading would use")
+    return [f"{symbol} {d.isoformat()}" for d in series.rejected]
 
 
 def _decision_cutoff(outcome, bars, first: date, window: int):
@@ -90,6 +103,7 @@ def run_track(dsn: str, source, *, rule_version: int | None = None, rerun: bool 
     started = clock.now()
     res = {"examined": 0, "written": 0, "unchanged": 0, "settled_skipped": 0, "errors": 0}
     messages: list[str] = []
+    skipped: set[str] = set()
     with psycopg.connect(dsn, autocommit=True) as conn:
         rv, params = rules.get(conn, rule_version)
         rule = rules.to_rule(rv, params)
@@ -117,6 +131,7 @@ def run_track(dsn: str, source, *, rule_version: int | None = None, rerun: bool 
             try:
                 start = as_of.date() - timedelta(days=LOOKBACK_DAYS)
                 s, bs = series(subject, start), series(bench, start)
+                ignored = _skippable(subject, s, as_of) + _skippable(bench, bs, as_of)
                 first = first_session(frozen_at)
                 ref = ref_price(s.bars, as_of)
                 out = simulate(bars=s.bars, plan=plan, rule=rule, direction=direction, first_session=first,
@@ -127,6 +142,7 @@ def run_track(dsn: str, source, *, rule_version: int | None = None, rerun: bool 
                 res["errors"] += 1
                 messages.append(f"version {vid}: {e.__class__.__name__}: {e}"[:200])
                 continue
+            skipped.update(ignored)
             js = {**out.to_dict(), "series": {"delisted": bool(s.delisted)}}
             js.pop("bars_asof")
             h = B.sha256(js)
@@ -151,6 +167,8 @@ def run_track(dsn: str, source, *, rule_version: int | None = None, rerun: bool 
                  d.barrier, d.trade_ret_pct, d.metric_value, d.mfe_pct, d.mae_pct,
                  _decision_cutoff(d, s.bars, first, int(plan["entry_window_sessions"])), h, Jsonb(full)))
             res["written"] += 1
+        if skipped:
+            res["skipped_bars"] = sorted(skipped)
         status = "ok" if res["errors"] == 0 else ("fail" if res["errors"] == res["examined"] else "partial")
         detail = {"rule_version": rv, **res, "errors_sample": messages[:5]}
         if instance_id:
