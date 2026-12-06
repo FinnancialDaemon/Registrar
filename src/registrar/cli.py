@@ -166,7 +166,11 @@ def _run(ns, source) -> int:
         return 1 if any(r.result.startswith("rejected") for r in rs) else 0
     if ns.cmd == "settings":
         if ns.sub == "set":
-            print(f"{ns.key} = {hub_settings.set_value(_app_dsn(), ns.key, ns.value)}")
+            odsn = config.dsn("owner")      # the owner's numbers: only the owner role writes them (migration 0029)
+            if not odsn:
+                print("FAIL: set REGISTRAR_OWNER_DSN (registrar_owner connection string): the owner's numbers are written by the owner role")
+                return 1
+            print(f"{ns.key} = {hub_settings.set_value(odsn, ns.key, ns.value)}")
         else:
             with psycopg.connect(_app_dsn(), autocommit=True) as c:
                 for k, v in hub_settings.show(c).items():

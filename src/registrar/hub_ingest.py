@@ -123,6 +123,8 @@ def _late_guard(p: HB.Parsed, max_lag: int, cal_symbol: str, calendar_for, now: 
     if p.bars_as_of > now:
         raise HB.HubRejected("late_filing", "bars_as_of is later than received_at")
     cal = calendar_for(cal_symbol, HC.lookback_start(p.bars_as_of), now)
+    if not cal.sessions:     # an unreadable calendar would count zero sessions of lag and wave a stale bundle through: refuse the run
+        raise RuntimeError(f"the calendar symbol {cal_symbol} has no sessions to judge a late filing by (no bars from the price source); nothing was decided")
     lag = cal.lag_sessions(p.bars_as_of, now)
     if lag > max_lag:
         raise HB.HubRejected("late_filing", f"bars_as_of is {lag} sessions old at received_at, more than max_filing_lag_sessions={max_lag}")
@@ -154,6 +156,8 @@ def _insert(conn, p: HB.Parsed, key: str, now: datetime) -> None:
                                  (t["thesis_id"], now, Jsonb({})))
     except psycopg.errors.IntegrityError as e:
         raise HB.HubRejected("conflict", f"{e.__class__.__name__}: an id of this bundle already exists in the record") from None
+    except psycopg.errors.DataError as e:      # a value the database cannot store (e.g. NUL in jsonb): a rejection, never a stopped run
+        raise HB.HubRejected("schema", f"{e.__class__.__name__}: a value cannot be stored") from None
 
 
 def format_results(rs: list[Result]) -> str:

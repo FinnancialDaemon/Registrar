@@ -33,9 +33,9 @@ def hub(hub_pg, tmp_path):
 
 def configure(dsns, lag=2, symbol="SPY"):
     if lag is not None:
-        hub_settings.set_value(dsns["APP"], "max_filing_lag_sessions", str(lag))
+        hub_settings.set_value(dsns["OWNER"], "max_filing_lag_sessions", str(lag))
     if symbol is not None:
-        hub_settings.set_value(dsns["APP"], "calendar_symbol", symbol)
+        hub_settings.set_value(dsns["OWNER"], "calendar_symbol", symbol)
 
 
 def run_ingest(dsns, desk, at=H.RECEIVED, cal=None):
@@ -216,6 +216,7 @@ def test_unset_max_filing_lag_refuses_everything_and_says_why(hub):
 def test_cli_refuses_with_the_reason_when_the_lag_is_unset(hub, monkeypatch, capsys):
     d, desk = hub
     monkeypatch.setenv("REGISTRAR_DSN", d["APP"])
+    monkeypatch.setenv("REGISTRAR_OWNER_DSN", d["OWNER"])
     H.write(desk, H.make())
     assert main(["--plane", "hub", "ingest", "--desk", str(desk)], source=H.FakePrices(H.market())) == 1
     out = capsys.readouterr().out
@@ -392,7 +393,7 @@ def test_split_rescaling_is_applied_by_the_job(hub):
 
 def test_tracking_needs_the_calendar_symbol(hub):
     d, desk = hub
-    hub_settings.set_value(d["APP"], "max_filing_lag_sessions", "2")
+    hub_settings.set_value(d["OWNER"], "max_filing_lag_sessions", "2")
     with pytest.raises(hub_settings.SettingMissing, match="calendar_symbol"):
         track(d, H.FakePrices(H.market()))
 
@@ -428,3 +429,60 @@ def test_cli_ingest_and_track_end_to_end(hub, monkeypatch, capsys):
     capsys.readouterr()
     assert main(["--plane", "hub", "doctor"]) == 0
     assert "OK   plane: hub" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------------------------------------ review fixes
+def test_a_poison_bundle_is_a_rejection_and_the_run_goes_on(hub):
+    d, desk = hub
+    configure(d)
+    bad = H.make(idea_id="bad")
+    bad["drafts"][0]["validator"]["profile_hash"] = "x\u0000y"            # NUL cannot be stored in jsonb: must not crash the run
+    H.write(desk, bad, name="a")
+    H.write(desk, H.make(idea_id="good"), name="b")
+    assert sorted(x.result for x in run_ingest(d, desk)) == ["ingested", "rejected:schema"]
+    assert q(d["OWNER"], "SELECT idea_id FROM registrar.idea") == [("good",)]
+    assert run_ingest(d, desk) == []
+
+
+def test_an_unreadable_calendar_refuses_instead_of_waving_everything_through(hub):
+    d, desk = hub
+    configure(d)
+    H.write(desk, H.make(bars_as_of="2026-01-02T21:00:00Z"))           # months old: must never pass because the calendar came back empty
+    with pytest.raises(RuntimeError, match="calendar"):
+        run_ingest(d, desk, cal=lambda symbol, start, asof: H.HC.Calendar([]))
+    assert q(d["OWNER"], "SELECT count(*) FROM registrar.idea") == [(0,)] and not (desk / "receipts").exists()
+
+
+def test_the_owners_numbers_are_not_writable_by_the_app_role(hub):
+    d, _ = hub
+    with connect(d["APP"]) as c, pytest.raises(errors.InsufficientPrivilege):
+        c.execute("INSERT INTO registrar.hub_settings (key, value) VALUES ('max_filing_lag_sessions', '9999')")
+    with connect(d["APP"]) as c:
+        assert c.execute("SELECT count(*) FROM registrar.hub_settings").fetchone() == (0,)      # it still reads them
+
+
+def test_reader_views_are_security_barriers(hub):
+    d, desk = hub
+    configure(d)
+    H.write(desk, H.make(idea_id="sub", origin="user", visibility="submitter", verdict="reject", symbol="HIDDEN"), name="a")
+    H.write(desk, H.make(idea_id="pub", symbol="SHOWN"), name="b")
+    run_ingest(d, desk)
+    for v in ("public_idea", "public_draft", "public_verdict", "public_thesis_version", "public_thesis_event", "public_outcome", "public_idea_grade"):
+        opts = q(d["OWNER"], "SELECT reloptions FROM pg_class WHERE oid = %s::regclass", f"registrar.{v}")[0][0]
+        assert opts and "security_barrier=true" in opts, v
+    # a leaky predicate (a cast error quotes the value) must only ever see rows the view lets through
+    with connect(d["RO"]) as c, pytest.raises(psycopg.errors.InvalidTextRepresentation) as e:
+        c.execute("SELECT * FROM registrar.public_idea WHERE symbol::int > 0")
+    assert "HIDDEN" not in str(e.value)
+
+
+def test_a_bar_of_a_session_that_has_not_closed_is_not_used(hub):
+    d, desk = hub
+    filed(d, desk)
+    mid = datetime(2026, 3, 4, 15, 0, tzinfo=timezone.utc)                        # 10:00 New York on 03-04, session open
+    prices = H.FakePrices(H.market(), known={("XYZ", date(2026, 3, 4)): datetime(2026, 3, 4, 14, 45, tzinfo=timezone.utc),
+                                             ("SPY", date(2026, 3, 4)): datetime(2026, 3, 4, 14, 45, tzinfo=timezone.utc)})
+    track(d, prices, at=mid)                                                      # the feeder already holds a (partial) 03-04 bar
+    assert [e[0] for e in events(d)] == ["entry_triggered"]                        # a half-day bar never closes a thesis for good
+    track(d, prices, at=datetime(2026, 3, 4, 22, 0, tzinfo=timezone.utc))
+    assert [e[0] for e in events(d)] == ["entry_triggered", "tp_hit"]

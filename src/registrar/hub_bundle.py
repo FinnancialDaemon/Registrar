@@ -95,7 +95,7 @@ def load(data: bytes) -> tuple[dict, dict]:
         obj = json.loads(data, parse_float=_no_float, parse_constant=_no_const)
     except HubRejected as e:
         raise HubRejected("envelope", e.args[0].split(": ", 1)[1]) from None
-    except (ValueError, UnicodeDecodeError) as e:
+    except (ValueError, UnicodeDecodeError, RecursionError) as e:
         raise HubRejected("envelope", f"not JSON: {e.__class__.__name__}") from None
     if not isinstance(obj, dict) or set(obj) != {"envelope", "bundle"}:
         raise HubRejected("envelope", "the file must be exactly {envelope, bundle}")
@@ -108,7 +108,11 @@ def load(data: bytes) -> tuple[dict, dict]:
         raise HubRejected("envelope", "bad count or bundle_sha256")
     if not isinstance(b, dict):
         raise HubRejected("envelope", "bundle must be an object")
-    if sha256_obj(b) != env["bundle_sha256"]:
+    try:
+        digest = sha256_obj(b)
+    except (ValueError, RecursionError) as e:       # e.g. a lone surrogate cannot be UTF-8 encoded: never an exception that stops the run
+        raise HubRejected("envelope", f"bundle cannot be hashed: {e.__class__.__name__}") from None
+    if digest != env["bundle_sha256"]:
         raise HubRejected("envelope", "bundle_sha256 does not match the bundle (tampered or re-serialised)")
     n = 1 + len(b.get("drafts") or []) + len(b.get("verdicts") or []) + (1 if b.get("thesis") else 0) \
         if isinstance(b.get("drafts"), list) and isinstance(b.get("verdicts"), list) else -1
@@ -198,7 +202,7 @@ def _evidence_body(ev, what):
 
 
 def _ref(v, what):
-    if not isinstance(v, str) or not re.fullmatch(r"https?://[^\s]{1,500}", v):
+    if not isinstance(v, str) or not re.fullmatch(r"https?://[^\s\x00-\x1f\x7f]{1,500}", v):
         _bad(f"{what} must be a URL")
 
 
@@ -243,7 +247,17 @@ class Parsed:
 
 
 def validate(env: dict, b: dict) -> Parsed:
-    """The closed-schema re-validation; raises HubRejected(code, message)."""
+    """The closed-schema re-validation; raises HubRejected(code, message). A hostile shape that trips a Python error is a rejection
+    too: one bad file must never stop the ingest run (it would stay un-receipted and block every later file)."""
+    try:
+        return _validate(env, b)
+    except HubRejected:
+        raise
+    except (TypeError, KeyError, AttributeError, ValueError, IndexError, RecursionError, ArithmeticError) as e:
+        raise HubRejected("schema", f"malformed bundle ({e.__class__.__name__})") from None
+
+
+def _validate(env: dict, b: dict) -> Parsed:
     _closed(b, BUNDLE_KEYS, "bundle")
     if b["schema"] != FORMAT:
         _bad(f"schema must be {FORMAT!r}")
@@ -286,8 +300,9 @@ def validate(env: dict, b: dict) -> Parsed:
             _bad("a DISCARD draft has no plan")
         v = d["validator"]
         _closed(v, VALIDATOR_KEYS, f"drafts[{i}].validator")
-        if not isinstance(v["valid"], bool) or not isinstance(v["profile_hash"], str):
-            _bad("validator.valid must be a boolean and profile_hash text")
+        if not isinstance(v["valid"], bool):
+            _bad("validator.valid must be a boolean")
+        _text(v["profile_hash"], "validator.profile_hash")
         if not isinstance(v["rules"], list):
             _bad("validator.rules must be a list")
         for r in v["rules"]:

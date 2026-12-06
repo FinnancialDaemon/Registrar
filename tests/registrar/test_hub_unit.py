@@ -69,7 +69,7 @@ def test_library_refuses_money_functions_under_hub():
 def test_migrations_by_plane():
     hub, reg = {v for v, _, _ in M.available("hub")}, {v for v, _, _ in M.available("registrar")}
     assert 24 not in hub and 24 in reg                # money tables only on the personal plane
-    assert 28 in hub and 28 not in reg                # hub tables only on the hub
+    assert {28, 29} <= hub and not {28, 29} & reg                # hub tables only on the hub
     assert 27 in hub and 27 in reg
     assert {v for v, _, _ in M.available()} == reg    # the default is the personal plane
     sql24 = [s for v, _, s in M.available("registrar") if v == 24][0]
@@ -288,9 +288,10 @@ def test_hostile_bundles_are_rejections_never_exceptions():
     rejected(b, "schema")
     b = H.make()
     b["drafts"][0]["body"]["reasons"] = ["lone surrogate \ud800"]
-    data = json.dumps(H.envelope(b), ensure_ascii=True).encode()          # \ud800 stays an escape in the file: valid JSON
-    with pytest.raises(HB.HubRejected):
-        HB.validate(*HB.load(data))
+    data = json.dumps({"envelope": {"instance_id": "desk", "count": 3, "bundle_sha256": "0" * 64}, "bundle": b}, ensure_ascii=True).encode()
+    with pytest.raises(HB.HubRejected) as e:                                # \ud800 stays an escape in the file: valid JSON, not UTF-8
+        HB.load(data)
+    assert e.value.code == "envelope"
     with pytest.raises(HB.HubRejected) as e:
         HB.load(b'{"envelope":' + b"[" * 100000 + b"]" * 100000 + b',"bundle":{}}')
     assert e.value.code == "envelope"

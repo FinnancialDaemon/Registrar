@@ -12,6 +12,7 @@ bars of the owner's `calendar_symbol`):
 A thesis or idea whose fetch or simulation raises is counted as an error and skipped. Append-only: INSERT only."""
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime
 
 import psycopg
@@ -52,7 +53,10 @@ def run_track(dsn: str, source, *, now: datetime | None = None) -> dict:
 
         def series(sym):
             if sym not in cache:
-                cache[sym] = source.series(sym, start, now)
+                raw = source.series(sym, start, now)
+                # a bar of a session that has not closed at `now` is partial: the order of events inside it is unknown and an outcome
+                # is append-only, so it is not read (D8: only data final as of the run)
+                cache[sym] = dataclasses.replace(raw, bars=[b for b in raw.bars if HC.session_close(b.date) <= now])
             return cache[sym]
 
         cal = HC.Calendar(b.date for b in series(cal_symbol).bars)
