@@ -118,6 +118,19 @@ def _app_dsn() -> str:
     return d
 
 
+def _ro_dsn() -> str:
+    dsn = config.dsn("ro")
+    if not dsn:
+        raise RuntimeError("set REGISTRAR_RO_DSN (registrar_ro connection string): env or <home>/secrets/db.env")
+    try:
+        c = psycopg.connect(dsn, autocommit=True, connect_timeout=5)
+    except psycopg.OperationalError:
+        return dsn
+    with c:
+        plane.verify(c)           # the read-only commands refuse a database made for the other plane too
+    return dsn
+
+
 def main(argv: list[str] | None = None, *, source=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     try:
@@ -188,9 +201,7 @@ def _run(ns, source) -> int:
         return gate.run(ns, _app_dsn())
     if ns.cmd == "track-record":
         from . import track_record as TR  # read-only module; registrar_ro only
-        dsn = config.dsn("ro")
-        if not dsn:
-            raise RuntimeError("set REGISTRAR_RO_DSN (registrar_ro connection string): env or <home>/secrets/db.env")
+        dsn = _ro_dsn()
         print(json.dumps(TR.track_record(dsn, origin=ns.origin, instance_id=ns.instance, subject=ns.subject, rule_version=ns.rule_version,
                                          replay_mode=ns.replay_mode, predictor_id=ns.predictor, min_sample=ns.min_sample,
                                          provenance_present=ns.has_provenance, by_analyst_version=ns.by_analyst_version), sort_keys=True, indent=1))
@@ -199,9 +210,7 @@ def _run(ns, source) -> int:
         return _order(ns)
     if ns.cmd == "report":
         from . import weekly  # read-only module; registrar_ro only
-        dsn = config.dsn("ro")
-        if not dsn:
-            raise RuntimeError("set REGISTRAR_RO_DSN (registrar_ro connection string): env or <home>/secrets/db.env")
+        dsn = _ro_dsn()
         sys.stdout.write(weekly.weekly(dsn, days=ns.days, rule_version=ns.rule_version))
         return 0
     if ns.cmd == "track" and plane.current() == "hub":

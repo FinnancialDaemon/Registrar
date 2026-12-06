@@ -486,3 +486,11 @@ def test_a_bar_of_a_session_that_has_not_closed_is_not_used(hub):
     assert [e[0] for e in events(d)] == ["entry_triggered"]                        # a half-day bar never closes a thesis for good
     track(d, prices, at=datetime(2026, 3, 4, 22, 0, tzinfo=timezone.utc))
     assert [e[0] for e in events(d)] == ["entry_triggered", "tp_hit"]
+
+
+def test_read_only_commands_of_the_personal_plane_refuse_a_hub_database(hub, monkeypatch, capsys):
+    d, _ = hub
+    monkeypatch.setenv("REGISTRAR_RO_DSN", d["RO"])
+    for argv in (["report", "weekly"], ["track-record"]):
+        assert main(argv) == 1
+        assert "belongs to plane=hub" in capsys.readouterr().out
