@@ -93,7 +93,7 @@ def test_settings_have_no_default_and_are_validated():
     with pytest.raises(ValueError):
         HS.validate("calendar_symbol", "spy")
     with pytest.raises(ValueError):
-        HS.validate("min_sample_size", "30")          # an owner number the Hub does not know yet is not invented here
+        HS.validate("win_rate_floor", "30")          # a number the Hub does not know is not invented here (min_sample_size became a key with the stats, 0030)
     with pytest.raises(HS.SettingMissing, match="max_filing_lag_sessions"):
         raise HS.SettingMissing("max_filing_lag_sessions", "why")
 

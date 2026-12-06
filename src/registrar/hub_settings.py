@@ -3,10 +3,16 @@ Append-only table registrar.hub_settings; the latest row of a key is in force.""
 from __future__ import annotations
 
 import re
+from decimal import Decimal, InvalidOperation
 
 import psycopg
 
-KEYS = ("max_filing_lag_sessions", "calendar_symbol")
+INT_KEYS = {"max_filing_lag_sessions": 0, "min_sample_size": 1, "bootstrap_seed": 0, "bootstrap_resamples": 100,
+            "gate_min_closed_filled": 1, "gate_min_span_days": 1}   # key -> lowest allowed whole number
+KEYS = ("max_filing_lag_sessions", "calendar_symbol", "min_sample_size", "confidence_level", "bootstrap_seed", "bootstrap_resamples",
+        "gate_min_closed_filled", "gate_min_span_days", "gate_min_mean_excess_pct")
+GATE_KEYS = ("gate_min_closed_filled", "gate_min_span_days", "gate_min_mean_excess_pct", "confidence_level", "bootstrap_seed", "bootstrap_resamples")
+MAX_RESAMPLES = 200_000
 SYMBOL_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}\Z")
 
 
@@ -20,10 +26,22 @@ def validate(key: str, value: str) -> str:
     if key not in KEYS:
         raise ValueError(f"unknown setting {key!r}; one of {list(KEYS)}")
     v = str(value).strip()
-    if key == "max_filing_lag_sessions":
-        if not re.fullmatch(r"\d{1,4}", v):
-            raise ValueError("max_filing_lag_sessions must be a whole number of sessions >= 0")
+    if key in INT_KEYS:
+        if not re.fullmatch(r"\d{1,9}", v) or int(v) < INT_KEYS[key]:
+            raise ValueError(f"{key} must be a whole number >= {INT_KEYS[key]}")
+        if key == "bootstrap_resamples" and int(v) > MAX_RESAMPLES:
+            raise ValueError(f"bootstrap_resamples must be at most {MAX_RESAMPLES}")
         return str(int(v))
+    if key in ("confidence_level", "gate_min_mean_excess_pct"):
+        try:
+            d = Decimal(v)
+        except InvalidOperation:
+            raise ValueError(f"{key} must be a decimal number") from None
+        if not d.is_finite() or len(v) > 20 or "E" in v.upper():
+            raise ValueError(f"{key} must be a plain decimal number")
+        if key == "confidence_level" and not Decimal("0.5") <= d < 1:
+            raise ValueError("confidence_level must be at least 0.5 and below 1 (for example 0.95)")
+        return format(d, "f")
     if not SYMBOL_RE.fullmatch(v):
         raise ValueError("calendar_symbol must be a ticker symbol")
     return v
@@ -50,3 +68,12 @@ def require(conn, key: str, why: str) -> str:
 
 def show(conn) -> dict:
     return {k: get(conn, k) for k in KEYS}
+
+
+def require_many(conn, keys, why: str) -> dict:
+    """{key: value} for all `keys`; raises SettingMissing naming the FIRST missing one (see `missing` for all of them)."""
+    return {k: require(conn, k, why) for k in keys}
+
+
+def missing(conn, keys) -> list[str]:
+    return [k for k in keys if get(conn, k) is None]

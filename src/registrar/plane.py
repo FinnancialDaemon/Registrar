@@ -13,8 +13,8 @@ PLANES = ("registrar", "hub")
 DEFAULT = "registrar"
 
 # commands each plane registers; anything else exits non-zero with `refused: plane=<plane>`
-HUB_COMMANDS = ("migrate", "doctor", "ingest", "track", "settings")
-HUB_ONLY = ("ingest", "settings")
+HUB_COMMANDS = ("migrate", "doctor", "ingest", "track", "settings", "gate-snapshot", "serve", "token", "relay")
+HUB_ONLY = ("ingest", "settings", "gate-snapshot", "serve", "token", "relay")
 
 _current = DEFAULT
 

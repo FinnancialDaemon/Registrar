@@ -14,7 +14,7 @@
   report weekly [--days N] [--rule-version N]     read-only (registrar_ro), plain text
 Global: `--plane {registrar,hub}` (or REGISTRAR_PLANE; default registrar) selects the instance: the personal Registrar (above) or
 Registrar-Hub (S13). `--instance` is NOT the plane: it filters by source Analysts instance_id. Under `--plane hub` only these exist:
-  migrate | doctor | ingest [--desk DIR] | track | settings set KEY VALUE | settings show
+  migrate | doctor | ingest [--desk DIR] | track | settings set KEY VALUE | settings show | gate-snapshot
 and every other command exits 1 with `refused: plane=hub`. `ingest`/`settings` under plane registrar are refused the same way.
 `track` takes its prices from an injectable source (`main(argv, source=...)`); there is no write route for agents here."""
 import argparse
@@ -27,7 +27,7 @@ from psycopg.types.json import Jsonb
 
 from . import bundle as B
 from . import clock, config, doctor, filing, gate, orders, plane, prices, rules, track
-from . import hub_bundle, hub_ingest, hub_settings, hub_track
+from . import hub_bundle, hub_gate, hub_ingest, hub_settings, hub_track
 from .migrate import migrate
 
 
@@ -65,6 +65,7 @@ def _parser() -> _Parser:
     hs = sub.add_parser("settings").add_subparsers(dest="sub", required=True, parser_class=_Parser)   # Hub only: the owner's numbers
     hss = hs.add_parser("set"); hss.add_argument("key", choices=list(hub_settings.KEYS)); hss.add_argument("value")
     hs.add_parser("show")
+    sub.add_parser("gate-snapshot")     # Hub only: compute the go-live gate report and append a gate_snapshot row
     gate.add_parser(sub, _Parser)  # S6: gate set|show|attest|release|check
     tr = sub.add_parser("track-record")  # S5: read-only, registrar_ro only, JSON out
     tr.add_argument("--origin", choices=list(B.ORIGINS)); tr.add_argument("--instance"); tr.add_argument("--subject")
@@ -189,6 +190,9 @@ def _run(ns, source) -> int:
                 for k, v in hub_settings.show(c).items():
                     print(f"{k} = {v if v is not None else 'UNSET'}")
         return 0
+    if ns.cmd == "gate-snapshot":
+        print(json.dumps(hub_gate.snapshot(_app_dsn()), sort_keys=True, indent=1))
+        return 0
     if ns.cmd == "filing" and ns.sub == "ingest":
         return _ingest(ns)
     if ns.cmd == "filing" and ns.sub == "status":
@@ -218,6 +222,7 @@ def _run(ns, source) -> int:
             raise ValueError("under plane=hub, track takes no --rule-version, --rerun or --instance (the rule is hub-shadow-1)")
         res = hub_track.run_track(_app_dsn(), source or prices.default_source())
         print("track: " + json.dumps(res))
+        print("gate: " + hub_gate.snapshot(_app_dsn())["state"])     # a gate_snapshot row after every tracking run (registrar-hub.md section 7)
         return 1 if res["errors"] else 0
     if ns.cmd == "track":
         src = source or prices.default_source()
