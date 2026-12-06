@@ -8,8 +8,8 @@ append-only `rejection` row plus a `rejected:<code>` receipt, never silent. A cr
 finds the bundle_sha256 and writes the receipt only (`duplicate`).
 
 Refuses EVERYTHING, naming the setting, when `max_filing_lag_sessions` (the owner's number, no default) or `calendar_symbol` is
-unset. `received_at` is stamped here from `clock.now()`; the Desk's clock is never used. The transactional outbox row for
-`thesis_published` is NOT written yet (build step g); the `published` event is."""
+unset. `received_at` is stamped here from `clock.now()`; the Desk's clock is never used. An approved thesis also gets its `thesis_published`
+outbox row in the same transaction (migration 0031); if that row cannot be written nothing of the bundle is stored."""
 from __future__ import annotations
 
 import json
@@ -27,6 +27,7 @@ from . import hub_calendar as HC
 from . import hub_settings as HS
 
 LOCK_KEY = 7_352_007
+HORIZON_CLASS = "SWING"      # the only horizon class the Hub code has (LONG_TERM ETF plans are not built)
 
 
 @dataclass
@@ -154,6 +155,11 @@ def _insert(conn, p: HB.Parsed, key: str, now: datetime) -> None:
                 if p.approved:
                     conn.execute("INSERT INTO registrar.thesis_event (thesis_id, kind, at, detail) VALUES (%s,'published',%s,%s)",
                                  (t["thesis_id"], now, Jsonb({})))
+                    # the transactional outbox: the only route to the event (a fact EventHub's registry knows: ids, ticker, times, no model text).
+                    # `strategy` is not sent: the bundle carries none (open item for the owner)
+                    conn.execute("INSERT INTO registrar.outbox (kind, subject, ref, event_time, payload) VALUES ('thesis_published',%s,%s,%s,%s)",
+                                 (i["symbol"], t["thesis_id"], now, Jsonb({"thesis_id": t["thesis_id"], "horizon": HORIZON_CLASS, "origin": i["origin"],
+                                                                           "url": f"/v1/theses/{t['thesis_id']}"})))
     except psycopg.errors.IntegrityError as e:
         raise HB.HubRejected("conflict", f"{e.__class__.__name__}: an id of this bundle already exists in the record") from None
     except psycopg.errors.DataError as e:      # a value the database cannot store (e.g. NUL in jsonb): a rejection, never a stopped run

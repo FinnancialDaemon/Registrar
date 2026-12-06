@@ -14,11 +14,12 @@
   report weekly [--days N] [--rule-version N]     read-only (registrar_ro), plain text
 Global: `--plane {registrar,hub}` (or REGISTRAR_PLANE; default registrar) selects the instance: the personal Registrar (above) or
 Registrar-Hub (S13). `--instance` is NOT the plane: it filters by source Analysts instance_id. Under `--plane hub` only these exist:
-  migrate | doctor | ingest [--desk DIR] | track | settings set KEY VALUE | settings show | gate-snapshot | serve | token create|list|revoke
+  migrate | doctor | ingest [--desk DIR] | track | settings set KEY VALUE | settings show | gate-snapshot | serve | token create|list|revoke | relay [--once]
 and every other command exits 1 with `refused: plane=hub`. `ingest`/`settings` under plane registrar are refused the same way.
 `track` takes its prices from an injectable source (`main(argv, source=...)`); there is no write route for agents here."""
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -27,7 +28,7 @@ from psycopg.types.json import Jsonb
 
 from . import bundle as B
 from . import clock, config, doctor, filing, gate, orders, plane, prices, rules, track
-from . import hub_api, hub_auth, hub_bundle, hub_gate, hub_ingest, hub_repo, hub_settings, hub_track
+from . import hub_api, hub_auth, hub_bundle, hub_gate, hub_ingest, hub_relay, hub_repo, hub_settings, hub_track
 from .migrate import migrate
 
 
@@ -71,6 +72,8 @@ def _parser() -> _Parser:
     tkc = tk.add_parser("create"); tkc.add_argument("name"); tkc.add_argument("--ttl")
     tk.add_parser("list")
     tkr = tk.add_parser("revoke"); tkr.add_argument("selector")
+    rl = sub.add_parser("relay")        # Hub only: drain the outbox to EventHub (EVENTHUB_URL, EVENTHUB_TOKEN_FILE)
+    rl.add_argument("--once", action="store_true", help="drain what is pending and exit (0 = nothing left, 1 = something stays queued)")
     sub.add_parser("gate-snapshot")     # Hub only: compute the go-live gate report and append a gate_snapshot row
     gate.add_parser(sub, _Parser)  # S6: gate set|show|attest|release|check
     tr = sub.add_parser("track-record")  # S5: read-only, registrar_ro only, JSON out
@@ -209,6 +212,8 @@ def _run(ns, source) -> int:
         finally:
             srv.server_close()
         return 0
+    if ns.cmd == "relay":
+        return _relay(ns)
     if ns.cmd == "gate-snapshot":
         print(json.dumps(hub_gate.snapshot(_app_dsn()), sort_keys=True, indent=1))
         return 0
@@ -253,6 +258,31 @@ def _run(ns, source) -> int:
         print("label: " + json.dumps(res))
         return 0
     return 2
+
+
+def _relay(ns) -> int:
+    import threading
+    url = (os.environ.get("EVENTHUB_URL") or "").strip()
+    if not url:
+        print("refused: set EVENTHUB_URL (plain http on loopback with a port, e.g. http://127.0.0.1:8704/v1) and EVENTHUB_TOKEN_FILE "
+              "(a mode-600 file with the publish token of source `registrar`); nothing was sent")
+        return 1
+    tfile = (os.environ.get("EVENTHUB_TOKEN_FILE") or "").strip() or str(config.home() / "secrets" / "eventhub.token")
+    store = hub_relay.PgOutbox(_app_dsn())
+    relay = hub_relay.Relay(store, clock, url=url, token_file=tfile, out=print)
+    if not ns.once:
+        stop = threading.Event()
+        try:
+            hub_relay.run_loop(relay, stop)
+        except KeyboardInterrupt:
+            stop.set()
+        return 0
+    while True:
+        wait = relay.step()
+        if wait > 0:
+            left = len(store.next(1))
+            print("relay: nothing pending" if not left else "relay: facts stay queued (receiver refused or unreachable); run again later")
+            return 1 if left else 0
 
 
 def _auth_db() -> Path:

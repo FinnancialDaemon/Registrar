@@ -72,6 +72,7 @@ def run_track(dsn: str, source, *, now: datetime | None = None) -> dict:
                                  entry_valid_until=plan["entry_valid_until"], time_stop_date=plan["time_stop_date"])
                 out = HS.simulate_hub(bars=s.bars, plan=hp, sessions=cal.sessions, first_session=first, benchmark_bars=bs.bars, splits=s.splits)
                 have = {r[0] for r in conn.execute("SELECT kind FROM registrar.thesis_event WHERE thesis_id = %s", (thesis_id,))}
+                published = "published" in have
                 with conn.transaction():
                     for e in out.events:
                         if e.kind in have:
@@ -80,6 +81,12 @@ def run_track(dsn: str, source, *, now: datetime | None = None) -> dict:
                                      (thesis_id, e.kind, HC.session_close(e.date),
                                       Jsonb({"date": e.date.isoformat(), "price": HS.q6(e.price), "rule_version": HS.RULE_VERSION})))
                         res["events"] += 1
+                        if published and e.kind != "filed":      # the transactional outbox: a move of a published thesis, same transaction as the event
+                            payload = {"thesis_id": thesis_id, "move": e.kind, "url": f"/v1/theses/{thesis_id}"}
+                            if e.price is not None:
+                                payload["price"] = HS.q6(e.price)
+                            conn.execute("INSERT INTO registrar.outbox (kind, subject, ref, event_time, payload) VALUES ('thesis_updated',%s,%s,%s,%s) "
+                                         "ON CONFLICT (kind, ref) DO NOTHING", (symbol, f"{thesis_id}:{e.kind}", HC.session_close(e.date), Jsonb(payload)))
                     if out.status in ("closed", "expired_unfilled"):
                         as_of = out.exit_date or hp.entry_valid_until
                         d = out.to_dict()
