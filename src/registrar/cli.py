@@ -12,6 +12,10 @@
   order void ID --reason T      (a person at a terminal)
   order list [--thesis REF]     REF = a lineage id or INSTANCE_ID:THESIS_ID; real fills the person reports (migration 0024)
   report weekly [--days N] [--rule-version N]     read-only (registrar_ro), plain text
+Global: `--plane {registrar,hub}` (or REGISTRAR_PLANE; default registrar) selects the instance: the personal Registrar (above) or
+Registrar-Hub (S13). `--instance` is NOT the plane: it filters by source Analysts instance_id. Under `--plane hub` only these exist:
+  migrate | doctor | ingest [--desk DIR] | track | settings set KEY VALUE | settings show
+and every other command exits 1 with `refused: plane=hub`. `ingest`/`settings` under plane registrar are refused the same way.
 `track` takes its prices from an injectable source (`main(argv, source=...)`); there is no write route for agents here."""
 import argparse
 import json
@@ -22,7 +26,8 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from . import bundle as B
-from . import clock, config, doctor, filing, gate, orders, prices, rules, track
+from . import clock, config, doctor, filing, gate, orders, plane, prices, rules, track
+from . import hub_bundle, hub_ingest, hub_settings, hub_track
 from .migrate import migrate
 
 
@@ -37,6 +42,7 @@ class _Parser(argparse.ArgumentParser):
 
 def _parser() -> _Parser:
     p = _Parser(prog="registrar")
+    p.add_argument("--plane", choices=list(plane.PLANES), help="instance: registrar (personal, default) or hub (Registrar-Hub, S13)")
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
     sub.add_parser("doctor")
     sub.add_parser("migrate")
@@ -54,6 +60,11 @@ def _parser() -> _Parser:
     tl.add_argument("--instance"); tl.add_argument("--origin", choices=list(B.ORIGINS)); tl.add_argument("--subject")
     tl.add_argument("--action", choices=["enter", "wait", "avoid", "none"],
                     help="the representative version's recommendation.action (none = the content has no recommendation)")
+    hi = sub.add_parser("ingest")      # Hub only: the Desk's filing outbox (IF-S24)
+    hi.add_argument("--desk", help="directory holding outbox/ and receipts/ (default <home>/desk)")
+    hs = sub.add_parser("settings").add_subparsers(dest="sub", required=True, parser_class=_Parser)   # Hub only: the owner's numbers
+    hss = hs.add_parser("set"); hss.add_argument("key", choices=list(hub_settings.KEYS)); hss.add_argument("value")
+    hs.add_parser("show")
     gate.add_parser(sub, _Parser)  # S6: gate set|show|attest|release|check
     tr = sub.add_parser("track-record")  # S5: read-only, registrar_ro only, JSON out
     tr.add_argument("--origin", choices=list(B.ORIGINS)); tr.add_argument("--instance"); tr.add_argument("--subject")
@@ -98,6 +109,12 @@ def _app_dsn() -> str:
     d = config.dsn("app")
     if not d:
         raise RuntimeError("set REGISTRAR_DSN (registrar_app connection string): env or <home>/secrets/db.env")
+    try:
+        c = psycopg.connect(d, autocommit=True, connect_timeout=5)
+    except psycopg.OperationalError:
+        return d                  # unreachable: the command itself fails with the real error
+    with c:
+        plane.verify(c)           # a database made for the other plane is refused
     return d
 
 
@@ -113,8 +130,16 @@ def main(argv: list[str] | None = None, *, source=None) -> int:
         return int(e.code or 0)
     ns.argv = args   # the command as run, for the audit columns of a real fill
     try:
+        plane.use(plane.resolve(ns.plane))
+    except ValueError as e:
+        print(f"usage error: {e}", file=sys.stderr)
+        return 2
+    if not plane.command_allowed(plane.current(), ns.cmd):
+        print(f"refused: plane={plane.current()} ({ns.cmd} does not exist on this plane)")
+        return 1
+    try:
         return _run(ns, source)
-    except (B.BundleRefused, gate.GateError, orders.OrderError, rules.RulesError, rules.NoRules, prices.PriceSourceError, RuntimeError, psycopg.Error, OSError, ValueError) as e:
+    except (plane.PlaneRefused, hub_settings.SettingMissing, hub_bundle.HubRejected, B.BundleRefused, gate.GateError, orders.OrderError, rules.RulesError, rules.NoRules, prices.PriceSourceError, RuntimeError, psycopg.Error, OSError, ValueError) as e:
         print(f"FAIL: {e.__class__.__name__}: {e}")
         return 1
 
@@ -130,8 +155,22 @@ def _run(ns, source) -> int:
         if not dsn:
             print("FAIL: set REGISTRAR_OWNER_DSN (registrar_owner connection string)")
             return 1
-        applied = migrate(dsn)
+        applied = migrate(dsn, plane.current())
         print(f"applied: {applied}" if applied else "up to date")
+        return 0
+    if ns.cmd == "ingest":
+        src = source or prices.default_source()
+        desk = Path(ns.desk).expanduser() if ns.desk else config.home() / "desk"
+        rs = hub_ingest.ingest_dir(_app_dsn(), desk, hub_ingest.calendar_from_source(src))
+        print(hub_ingest.format_results(rs))
+        return 1 if any(r.result.startswith("rejected") for r in rs) else 0
+    if ns.cmd == "settings":
+        if ns.sub == "set":
+            print(f"{ns.key} = {hub_settings.set_value(_app_dsn(), ns.key, ns.value)}")
+        else:
+            with psycopg.connect(_app_dsn(), autocommit=True) as c:
+                for k, v in hub_settings.show(c).items():
+                    print(f"{k} = {v if v is not None else 'UNSET'}")
         return 0
     if ns.cmd == "filing" and ns.sub == "ingest":
         return _ingest(ns)
@@ -161,6 +200,12 @@ def _run(ns, source) -> int:
             raise RuntimeError("set REGISTRAR_RO_DSN (registrar_ro connection string): env or <home>/secrets/db.env")
         sys.stdout.write(weekly.weekly(dsn, days=ns.days, rule_version=ns.rule_version))
         return 0
+    if ns.cmd == "track" and plane.current() == "hub":
+        if ns.rule_version or ns.rerun or ns.instance:
+            raise ValueError("under plane=hub, track takes no --rule-version, --rerun or --instance (the rule is hub-shadow-1)")
+        res = hub_track.run_track(_app_dsn(), source or prices.default_source())
+        print("track: " + json.dumps(res))
+        return 1 if res["errors"] else 0
     if ns.cmd == "track":
         src = source or prices.default_source()
         res = track.run_track(_app_dsn(), src, rule_version=ns.rule_version, rerun=ns.rerun, instance_id=ns.instance)

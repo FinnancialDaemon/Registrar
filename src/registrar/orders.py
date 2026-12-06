@@ -27,7 +27,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from . import clock
+from . import clock, plane
 
 KINDS = ("entry", "exit")
 SIDES = ("buy", "sell")
@@ -244,6 +244,7 @@ def _rows(c, lineage_id):
 
 def report(dsn, *, thesis, kind, side, qty, price, at, fees="0",
            broker=None, note=None, version=None, argv=()) -> dict:
+    plane.refuse_under_hub("order report")
     with psycopg.connect(dsn, row_factory=dict_row) as c:
         with c.transaction():
             lid, v = _resolve(c, thesis, version, kind)
@@ -272,6 +273,7 @@ def report(dsn, *, thesis, kind, side, qty, price, at, fees="0",
 
 
 def void(dsn, fill_id: int, reason: str) -> int:
+    plane.refuse_under_hub("order void")
     reason = check_void_reason(reason)
     with psycopg.connect(dsn, row_factory=dict_row) as c:
         with c.transaction():
@@ -297,6 +299,7 @@ def void(dsn, fill_id: int, reason: str) -> int:
 
 
 def listing(dsn, thesis=None) -> list[dict]:
+    plane.refuse_under_hub("order list")
     with psycopg.connect(dsn, row_factory=dict_row) as c:
         where, args = "", ()
         if thesis:

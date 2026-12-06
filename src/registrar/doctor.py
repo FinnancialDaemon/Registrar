@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 import psycopg
 
-from . import config
+from . import config, plane
 from .migrate import available
 
 
@@ -23,6 +23,10 @@ def run() -> list[Result]:
         with psycopg.connect(app, autocommit=True, connect_timeout=5) as c:
             who = c.execute("SELECT current_user").fetchone()[0]
             out.append(Result("OK", "connect", f"as {who}"))
+            have = plane.recorded(c)
+            if have is not None and have != plane.current():
+                return out + [Result("FAIL", "plane", f"database is plane={have}, this process runs plane={plane.current()}")]
+            out.append(Result("OK", "plane", plane.current()))
             out += _checks(c, who)
     except psycopg.Error as e:
         return out + [Result("FAIL", "connect", e.__class__.__name__)]
@@ -48,7 +52,7 @@ def _checks(c, who: str) -> list[Result]:
         return [Result("FAIL", "schemas", f"missing {sorted(missing)}: run `registrar migrate`")]
     out.append(Result("OK", "schemas", "registrar, predictor"))
     applied = {r[0] for r in c.execute("SELECT version FROM registrar.schema_migrations")}
-    pending = [v for v, _, _ in available() if v not in applied]
+    pending = [v for v, _, _ in available(plane.current()) if v not in applied]
     out.append(Result("FAIL", "migrations", f"pending {pending}: run `registrar migrate`") if pending
                else Result("OK", "migrations", f"{len(applied)} applied"))
     tables = [r[0] for r in c.execute(

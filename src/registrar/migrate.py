@@ -5,26 +5,45 @@ from importlib import resources
 
 import psycopg
 
+from . import plane as P
+
 OWNER = "registrar_owner"
 LOCK_KEY = 7_352_001  # advisory lock: one migrator at a time
 
 
-def available() -> list[tuple[int, str, str]]:
+META_VERSION = 27          # creates registrar.meta; the plane row is written in the same transaction
+MONEY_MIGRATIONS = {24}    # real fills: skipped under plane=hub (the Hub holds no money tables)
+HUB_ONLY_MIGRATIONS = {28} # the Hub's idea/draft/thesis tables: not created under plane=registrar
+
+
+def applies(version: int, plane: str) -> bool:
+    if plane == "hub":
+        return version not in MONEY_MIGRATIONS
+    return version not in HUB_ONLY_MIGRATIONS
+
+
+def available(plane: str = "registrar") -> list[tuple[int, str, str]]:
     out = []
     for f in resources.files("registrar").joinpath("migrations").iterdir():
         m = re.fullmatch(r"(\d{4})_(\w+)\.sql", f.name)
-        if m:
+        if m and applies(int(m.group(1)), plane):
             out.append((int(m.group(1)), m.group(2), f.read_text()))
     return sorted(out)
 
 
-def migrate(dsn: str) -> list[int]:
-    """Apply pending migrations; return the versions applied (empty when up to date)."""
+def migrate(dsn: str, plane: str = "registrar") -> list[int]:
+    """Apply pending migrations of `plane`; return the versions applied (empty when up to date). A database made for the other
+    plane, or a legacy (pre-0027) database asked to become a hub, is refused."""
+    if plane not in P.PLANES:
+        raise ValueError(f"unknown plane {plane!r}")
     applied: list[int] = []
     with psycopg.connect(dsn, autocommit=True) as c:
         who = c.execute("SELECT current_user").fetchone()[0]
         if who != OWNER:
             raise PermissionError(f"migrations run as {OWNER}, not {who}")
+        have = P.recorded(c)
+        if have is not None and have != plane:
+            raise P.PlaneRefused(f"refused: this database belongs to plane={have}, migrate was asked for plane={plane}")
         c.execute("SELECT pg_advisory_lock(%s)", (LOCK_KEY,))
         try:
             c.execute("CREATE SCHEMA IF NOT EXISTS registrar")
@@ -32,11 +51,13 @@ def migrate(dsn: str) -> list[int]:
                       " version integer PRIMARY KEY, name text NOT NULL,"
                       " ingest_time timestamptz NOT NULL DEFAULT clock_timestamp())")
             done = {r[0] for r in c.execute("SELECT version FROM registrar.schema_migrations")}
-            for version, name, sql in available():
+            for version, name, sql in available(plane):
                 if version in done:
                     continue
                 with c.transaction():
                     c.execute(sql)  # type: ignore[arg-type]
+                    if version == META_VERSION:
+                        c.execute("INSERT INTO registrar.meta (key, value) VALUES ('plane', %s)", (plane,))
                     c.execute("INSERT INTO registrar.schema_migrations (version, name) VALUES (%s, %s)", (version, name))
                 applied.append(version)
         finally:

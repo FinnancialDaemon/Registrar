@@ -18,7 +18,10 @@ ROLE_VARS = {
 
 
 def home() -> Path:
-    return Path(os.environ.get("REGISTRAR_HOME") or "~/.registrar").expanduser()
+    """REGISTRAR_HOME, else ~/.registrar (plane registrar) or ~/.registrar-hub (plane hub)."""
+    from . import plane
+    default = "~/.registrar-hub" if plane.current() == "hub" else "~/.registrar"
+    return Path(os.environ.get("REGISTRAR_HOME") or default).expanduser()
 
 
 def _secrets_file() -> dict[str, str]:

@@ -170,6 +170,8 @@ def test_nothing_in_the_registrar_code_reads_the_client_claim():
         lines = [l for l in f.read_text().splitlines() if "received_at" in l]
         if f.name == "filing.py":
             assert lines and all("client_received_at" in l for l in lines)       # written for audit, labelled
+        elif f.name in ("hub_ingest.py", "hub_track.py", "hub_calendar.py"):
+            pass   # plane=hub: `received_at` is stamped by the Hub's own ingest (clock.now()), never read from a bundle; hub_bundle.py is held to the rule
         else:
             assert not lines, f"{f.name} must not read the client claim: {lines}"
 

@@ -10,24 +10,26 @@ import pytest
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 ENV_FILE = Path(os.environ.get("REGISTRAR_TEST_ENV", "~/.config/registrar/test.env")).expanduser()
 KEYS = ("OWNER", "APP", "RO", "PREDICTOR", "RELEASE")
+HUB_KEYS = ("HUB_OWNER", "HUB_APP", "HUB_RO")   # a SEPARATE database made for plane=hub (e.g. registrar_hub_test); the Hub tests skip without it
 
 
 def _load():
-    out = {k: os.environ.get(f"REGISTRAR_TEST_{k}_DSN", "").strip() for k in KEYS}
+    out = {k: os.environ.get(f"REGISTRAR_TEST_{k}_DSN", "").strip() for k in KEYS + HUB_KEYS}
     if ENV_FILE.is_file():
         for line in ENV_FILE.read_text().splitlines():
             name, _, val = line.partition("=")
-            for k in KEYS:
+            for k in KEYS + HUB_KEYS:
                 if name.strip() == f"REGISTRAR_TEST_{k}_DSN" and not out[k]:
                     out[k] = val.strip()
     return out
 
 
 TEST_DSNS = _load()
+MAIN_DSNS = {k: TEST_DSNS[k] for k in KEYS}
 
 
 def pg_skip_reason():
-    if not all(TEST_DSNS.values()):
+    if not all(MAIN_DSNS.values()):
         return "set REGISTRAR_TEST_{OWNER,APP,RO,PREDICTOR,RELEASE}_DSN (or ~/.config/registrar/test.env) to run Postgres tests"
     try:
         import psycopg
@@ -60,6 +62,15 @@ def temp_home(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def reset_plane():
+    from registrar import plane
+
+    plane.use("registrar")
+    yield
+    plane.use("registrar")
+
+
+@pytest.fixture(autouse=True)
 def no_network(monkeypatch):
     real_connect = socket.socket.connect
 
@@ -84,7 +95,24 @@ def pg():
         c.execute("DROP SCHEMA IF EXISTS registrar CASCADE")
         c.execute("DROP SCHEMA IF EXISTS predictor CASCADE")
     migrate(TEST_DSNS["OWNER"])
-    return dict(TEST_DSNS)
+    return dict(MAIN_DSNS)
+
+
+@pytest.fixture(scope="session")
+def hub_pg():
+    """The Hub test database (plane=hub), rebuilt from empty once per session by `registrar migrate --plane hub`. Returns
+    {"OWNER", "APP", "RO"} DSNs. Skips when REGISTRAR_TEST_HUB_{OWNER,APP,RO}_DSN are not set."""
+    import psycopg
+
+    from registrar.migrate import migrate
+
+    if not all(TEST_DSNS[k] for k in HUB_KEYS):
+        pytest.skip("set REGISTRAR_TEST_HUB_{OWNER,APP,RO}_DSN (a separate database) to run the Hub Postgres tests")
+    with psycopg.connect(TEST_DSNS["HUB_OWNER"], autocommit=True) as c:
+        c.execute("DROP SCHEMA IF EXISTS registrar CASCADE")
+        c.execute("DROP SCHEMA IF EXISTS predictor CASCADE")
+    migrate(TEST_DSNS["HUB_OWNER"], "hub")
+    return {k.removeprefix("HUB_"): TEST_DSNS[k] for k in HUB_KEYS}
 
 
 def connect(dsn, **kw):
