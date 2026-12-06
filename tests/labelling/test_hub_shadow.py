@@ -178,3 +178,9 @@ def test_idea_grade_starts_after_first_session():
     g = H.grade_idea(bars=mk(SYM), benchmark_bars=mk(BEN), sessions=SESS[:5], first_session=SESS[1], plan_date=date(2026, 2, 27), horizons=(2,))
     # d2 open 100 -> d3 close 111 = 11; benchmark 200 -> 208 = 4; excess 7
     assert g[0].excess_pct == D(7)
+
+
+def test_fill_session_stop_counts_the_stop_price_in_mae():
+    # fill 99 (open), stop 95 exit on the fill session: the position was at 95, so MAE = (95-99)/99 = -4.040404, never 0.
+    d = run([("99", "101", "94", "96")]).to_dict()
+    assert d["mae_pct"] == "-4.040404" and d["mae_pct"] == d["realized_return_pct"]

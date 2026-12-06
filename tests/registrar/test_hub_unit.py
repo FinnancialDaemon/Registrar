@@ -276,3 +276,21 @@ def test_calendar_first_session_and_lag():
     asof = datetime(2026, 3, 2, 21, 0, tzinfo=timezone.utc)
     assert cal.lag_sessions(asof, t) == 0
     assert cal.lag_sessions(asof, datetime(2026, 3, 9, 12, 0, tzinfo=timezone.utc)) == 4        # 03-03..03-06; 03-09 opens 13:30Z (EDT)
+
+
+def test_hostile_bundles_are_rejections_never_exceptions():
+    """One bad file must not stop the ingest run: every hostile shape is a HubRejected, not a TypeError or a RecursionError."""
+    b = H.make()
+    b["verdicts"][0]["draft_id"] = ["unhashable"]
+    rejected(b, "schema")
+    b = H.make()
+    b["thesis"]["draft_id"] = {"a": 1}
+    rejected(b, "schema")
+    b = H.make()
+    b["drafts"][0]["body"]["reasons"] = ["lone surrogate \ud800"]
+    data = json.dumps(H.envelope(b), ensure_ascii=True).encode()          # \ud800 stays an escape in the file: valid JSON
+    with pytest.raises(HB.HubRejected):
+        HB.validate(*HB.load(data))
+    with pytest.raises(HB.HubRejected) as e:
+        HB.load(b'{"envelope":' + b"[" * 100000 + b"]" * 100000 + b',"bundle":{}}')
+    assert e.value.code == "envelope"

@@ -213,7 +213,7 @@ def _run(bars: dict, plan: HubPlan, sess: list[date], bench: dict, splits) -> Hu
         hit: tuple[str, Decimal, tuple] | None = None
         if fill_session:
             if b.low <= stop:
-                hit = ("sl_hit", min(stop, fill_raw), (fill_raw,))
+                hit = ("sl_hit", min(stop, fill_raw), (min(stop, fill_raw),))
         elif b.open <= stop:
             hit = ("sl_hit", b.open, (b.open,))
         elif b.open >= target:
