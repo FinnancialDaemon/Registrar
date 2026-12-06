@@ -14,7 +14,7 @@
   report weekly [--days N] [--rule-version N]     read-only (registrar_ro), plain text
 Global: `--plane {registrar,hub}` (or REGISTRAR_PLANE; default registrar) selects the instance: the personal Registrar (above) or
 Registrar-Hub (S13). `--instance` is NOT the plane: it filters by source Analysts instance_id. Under `--plane hub` only these exist:
-  migrate | doctor | ingest [--desk DIR] | track | settings set KEY VALUE | settings show | gate-snapshot
+  migrate | doctor | ingest [--desk DIR] | track | settings set KEY VALUE | settings show | gate-snapshot | serve | token create|list|revoke
 and every other command exits 1 with `refused: plane=hub`. `ingest`/`settings` under plane registrar are refused the same way.
 `track` takes its prices from an injectable source (`main(argv, source=...)`); there is no write route for agents here."""
 import argparse
@@ -27,7 +27,7 @@ from psycopg.types.json import Jsonb
 
 from . import bundle as B
 from . import clock, config, doctor, filing, gate, orders, plane, prices, rules, track
-from . import hub_bundle, hub_gate, hub_ingest, hub_settings, hub_track
+from . import hub_api, hub_auth, hub_bundle, hub_gate, hub_ingest, hub_repo, hub_settings, hub_track
 from .migrate import migrate
 
 
@@ -65,6 +65,12 @@ def _parser() -> _Parser:
     hs = sub.add_parser("settings").add_subparsers(dest="sub", required=True, parser_class=_Parser)   # Hub only: the owner's numbers
     hss = hs.add_parser("set"); hss.add_argument("key", choices=list(hub_settings.KEYS)); hss.add_argument("value")
     hs.add_parser("show")
+    sv = sub.add_parser("serve")        # Hub only: the read API on loopback
+    sv.add_argument("--host", default="127.0.0.1"); sv.add_argument("--port", type=int, default=8707)
+    tk = sub.add_parser("token").add_subparsers(dest="sub", required=True, parser_class=_Parser)   # Hub only: read-API tokens
+    tkc = tk.add_parser("create"); tkc.add_argument("name"); tkc.add_argument("--ttl")
+    tk.add_parser("list")
+    tkr = tk.add_parser("revoke"); tkr.add_argument("selector")
     sub.add_parser("gate-snapshot")     # Hub only: compute the go-live gate report and append a gate_snapshot row
     gate.add_parser(sub, _Parser)  # S6: gate set|show|attest|release|check
     tr = sub.add_parser("track-record")  # S5: read-only, registrar_ro only, JSON out
@@ -190,6 +196,19 @@ def _run(ns, source) -> int:
                 for k, v in hub_settings.show(c).items():
                     print(f"{k} = {v if v is not None else 'UNSET'}")
         return 0
+    if ns.cmd == "token":
+        return _token(ns)
+    if ns.cmd == "serve":
+        ctx = hub_api.Ctx(repo=hub_repo.PgRepo(_ro_dsn()), auth_db=_auth_db(), clock=clock)
+        srv = hub_api.make_server(ctx, ns.host, ns.port)
+        print(f"registrar-hub read API on http://{ns.host}:{srv.server_address[1]} (read-only; Ctrl-C stops it)", flush=True)
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            srv.server_close()
+        return 0
     if ns.cmd == "gate-snapshot":
         print(json.dumps(hub_gate.snapshot(_app_dsn()), sort_keys=True, indent=1))
         return 0
@@ -234,6 +253,31 @@ def _run(ns, source) -> int:
         print("label: " + json.dumps(res))
         return 0
     return 2
+
+
+def _auth_db() -> Path:
+    return config.home() / "secrets" / "api-auth.db"
+
+
+def _token(ns) -> int:
+    try:
+        st = hub_auth.AuthStore(_auth_db(), clock)
+        try:
+            if ns.sub == "create":
+                tid, tok = st.create(ns.name, ttl=ns.ttl)
+                print(f"token {tid} created (scope read). Shown once, keep it secret:\n{tok}")
+            elif ns.sub == "revoke":
+                print(f"token {st.revoke(ns.selector)} revoked")
+            else:
+                now = clock.now()
+                for t in st.list():
+                    print(f"{t.id}  {t.name:20} {','.join(t.scopes)}  {t.status(now):8} expires {t.expires_at:%Y-%m-%d}  calls={t.call_count}")
+        finally:
+            st.close()
+    except hub_auth.AuthError as e:
+        print(f"FAIL: {e}")
+        return 1
+    return 0
 
 
 def _order(ns) -> int:
