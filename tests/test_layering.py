@@ -1,5 +1,5 @@
-"""Dependency rule (plan section 2): registrar never imports predictor; labelling imports neither; no package imports
-another repo (they reach the feeders over REST)."""
+"""Dependency rule: registrar and labelling never import `predictor` (it is its own repository now); labelling imports no registrar;
+no package imports another repo (they reach the feeders over REST)."""
 import ast
 from pathlib import Path
 
@@ -9,7 +9,6 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 OTHER_REPOS = {"datafeeder", "newsfeeder", "eventhub", "analysts", "trading", "infrasetup"}
 FORBIDDEN = {
     "registrar": {"predictor"} | OTHER_REPOS,
-    "predictor": OTHER_REPOS,
     "labelling": {"registrar", "predictor"} | OTHER_REPOS,
 }
 

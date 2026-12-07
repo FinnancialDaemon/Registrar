@@ -11,11 +11,6 @@ Append-only journal of trading theses and the evidence behind them, with determi
 # once: roles and database (as a Postgres superuser), then DSNs in env or ~/.registrar/secrets/db.env
 sudo -u postgres psql -X -d postgres -v dbname=registrar -v set_password=1 -f scripts/create_pg_role.sql
 registrar migrate && registrar doctor
-
-# research on history (copy and edit examples/*.json and examples/universe_example.txt)
-predictor replay --predictor null_random --config my.json --universe my.txt --from 2022-01-03 --to 2024-12-31
-predictor replay --predictor rule_v0     --config my.json --universe my.txt --from 2022-01-03 --to 2024-12-31
-predictor report --config my.json
 ```
 
 The live path (`registrar filing ingest`, `track`, `label`, `track-record`, `gate set|check`) is in `docs/usage.md`.

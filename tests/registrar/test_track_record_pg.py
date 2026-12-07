@@ -7,6 +7,7 @@ from datetime import date, datetime, timezone
 import psycopg
 import pytest
 from psycopg import errors
+from psycopg.types.json import Jsonb
 
 from conftest import connect
 from registrar import clock, config, rules, track, track_record as T
@@ -27,7 +28,6 @@ def _pred(sym, day, ret, label, pid="s5_pred", exit_day=None):
 
 @pytest.fixture(scope="module")
 def seeded(pg, tmp_path_factory):
-    from predictor.store import PgStore
     home = tmp_path_factory.mktemp("home")
     inst = "an-" + uuid.uuid4().hex
     add_rules(pg["APP"])      # S6: provenance rule stated explicitly (off)
@@ -39,21 +39,29 @@ def seeded(pg, tmp_path_factory):
     asof = datetime(2026, 12, 8, 22, 0, tzinfo=timezone.utc)
     track.run_track(pg["APP"], FakePrices(market()), now=asof)
     track.run_label(pg["APP"], now=asof)
-    s = PgStore(pg["PREDICTOR"])
-    h = s.holdout()   # the session DB may already hold a (immutable) sealed window from the predictor tests: adopt it
-    if h is None:
-        s.ensure_holdout(date(2025, 1, 1), date(2025, 12, 31))
-        h = s.holdout()
-    y = h[0].year
-    ins, out = f"{y}-06-03", f"{y}-01-03"
-    pre = f"{y - 5}-12-30"
-    s.save_run("replay", {}, [_pred("AAA", "2016-03-01", "2.000000", "hit"), _pred("BBB", "2016-03-04", "-1.000000", "miss"),
-                              _pred("HHH", ins, "99.000000", "hit"),
-                              _pred("EEE", pre, "77.000000", "hit", exit_day=out),
-                              _pred("AAA", "2016-03-01", "0.000000", "miss", pid="null_random"),
-                              _pred("BBB", "2016-03-04", "-1.000000", "miss", pid="null_random")])
-    # holdout opened by the predictor owner for rule_v0: the track record must STILL not show it
-    s.open_holdout("s5_pred", "1", "c" * 64, "p" * 64, "test: owner peeks", "tester")
+    with connect(pg["PREDICTOR"]) as c:
+        # the sealed window is immutable and the session DB may already hold one: adopt it
+        h = c.execute("SELECT start_date, end_date FROM predictor.splits WHERE set_name='holdout' AND kind='holdout' AND window_idx=0").fetchone()
+        if h is None:
+            c.execute("INSERT INTO predictor.splits (set_name, kind, window_idx, start_date, end_date) VALUES ('holdout','holdout',0,%s,%s)",
+                      (date(2025, 1, 1), date(2025, 12, 31)))
+            h = (date(2025, 1, 1), date(2025, 12, 31))
+        y = h[0].year
+        ins, out = f"{y}-06-03", f"{y}-01-03"
+        pre = f"{y - 5}-12-30"
+        rid = c.execute("INSERT INTO predictor.runs (kind, params) VALUES ('replay', %s) RETURNING id", (Jsonb({}),)).fetchone()[0]
+        for p in [_pred("AAA", "2016-03-01", "2.000000", "hit"), _pred("BBB", "2016-03-04", "-1.000000", "miss"),
+                  _pred("HHH", ins, "99.000000", "hit"),
+                  _pred("EEE", pre, "77.000000", "hit", exit_day=out),
+                  _pred("AAA", "2016-03-01", "0.000000", "miss", pid="null_random"),
+                  _pred("BBB", "2016-03-04", "-1.000000", "miss", pid="null_random")]:
+            c.execute("INSERT INTO predictor.predictions (run_id, predictor_id, version, params_hash, code_hash, symbol, event_time, replay_mode,"
+                      " data_quality, thesis, outcome, rule_version) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                      (rid, p["predictor_id"], p["version"], p["params_hash"], p["code_hash"], p["symbol"], p["event_time"], p["replay_mode"],
+                       p["data_quality"], Jsonb(p["thesis"]), Jsonb(p["outcome"]), p["outcome"].get("rule_version")))
+        # holdout opened by the predictor owner for rule_v0: the track record must STILL not show it
+        c.execute("INSERT INTO predictor.holdout_log (predictor_id, version, code_hash, params_hash, reason, opened_by) VALUES (%s,%s,%s,%s,%s,%s)",
+                  ("s5_pred", "1", "c" * 64, "p" * 64, "test: owner peeks", "tester"))
     return {"inst": inst, "v": v, "year": str(y)}
 
 
