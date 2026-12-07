@@ -299,8 +299,13 @@ def _auth_db() -> Path:
 
 
 def _write_token_file(path: Path, token: str):
-    """Create `path` exclusively with mode 600 (never overwrites, never follows a symlink) and write the token to it."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    """Create `path` exclusively with mode 600 (never overwrites, never follows a symlink in the file name or the parent directory)
+    and write the token to it. The parent is opened first without following a symlink and the file is created relative to it."""
+    dfd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        fd = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=dfd)
+    finally:
+        os.close(dfd)
     with os.fdopen(fd, "w") as f:
         f.write(token + "\n")
 
@@ -308,31 +313,42 @@ def _write_token_file(path: Path, token: str):
 def _token(ns) -> int:
     try:
         path = None
-        if ns.sub == "create" and ns.file:
+        if ns.sub == "create" and ns.file is not None:
+            if not ns.file.strip():
+                raise hub_auth.AuthError("--file needs a path (an empty path would print the token; refused)")
             path = Path(ns.file).expanduser()
             if os.path.lexists(path):
                 raise hub_auth.AuthError(f"{path} already exists; remove it first or rotate the token")
+            if os.path.islink(path.parent):
+                raise hub_auth.AuthError(f"{path.parent} is a symlink; give the real directory")
         st = hub_auth.AuthStore(_auth_db(), clock)
         try:
             if ns.sub == "create":
-                tid, tok = st.create(ns.name, ttl=ns.ttl)
                 if path:
+                    def deliver(tok):
+                        try:
+                            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                            _write_token_file(path, tok)
+                        except OSError:
+                            try:
+                                if os.path.lexists(path):
+                                    path.unlink()          # only ours: the file did not exist before this call
+                            except OSError:
+                                pass
+                            raise
                     try:
-                        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                        _write_token_file(path, tok)
+                        st.create(ns.name, ttl=ns.ttl, deliver=deliver)
                     except OSError:
-                        st.revoke(tid)           # a token nobody holds must not stay active
-                        raise hub_auth.AuthError(f"cannot write the token file {path}; the token was revoked") from None
+                        raise hub_auth.AuthError(f"cannot write the token file {path}; no token was created") from None
                     print(f"token {ns.name} written to {path} (mode 600); it is not shown")
                 else:
-                    print(tok)
+                    print(st.create(ns.name, ttl=ns.ttl)[1])
                     print("this is the only time the token is shown; give it to its holder as a Bearer token (scope read)")
             elif ns.sub == "revoke":
                 print(f"token {st.revoke(ns.selector)} revoked")
             elif ns.sub == "rotate":
-                grace = hub_auth.parse_ttl(ns.grace) if ns.grace else timedelta(0)
-                print(st.rotate(ns.selector, grace)[1])
-                print("this is the only time the token is shown; the old secret " + ("is dead now" if not ns.grace else f"stays valid for {ns.grace}"))
+                print(st.rotate(ns.selector, ns.grace if ns.grace is not None else timedelta(0))[1])
+                print("this is the only time the token is shown; the old secret " + ("is dead now" if ns.grace is None else f"stays valid for {ns.grace}"))
             elif ns.sub == "audit":
                 for r in st.audit():
                     print(f"{r.at:%Y-%m-%d %H:%M:%S} {r.event:8} {'ok ' if r.ok else 'DENY'} {r.name or '-':16} {r.detail}")

@@ -26,9 +26,15 @@ ID_RE = re.compile(r"^[0-9a-f]{16}\Z")
 SECRET_RE = re.compile(r"^[0-9a-f]{64}\Z")
 TTL_RE = re.compile(r"^([0-9]+)([dhm])\Z")
 SCHEMA_VERSION = 2
+UPGRADE_1_TO_2 = [          # one transaction (BEGIN IMMEDIATE): all or nothing
+    "ALTER TABLE tokens ADD COLUMN prev_hash TEXT",
+    "ALTER TABLE tokens ADD COLUMN prev_valid_until TEXT",
+    "ALTER TABLE tokens ADD COLUMN ttl_seconds INTEGER",
+    "UPDATE tokens SET ttl_seconds = MIN(CAST((julianday(expires_at) - julianday(created_at)) * 86400 AS INTEGER), 7776000)",
+]
 SCHEMA = """
 CREATE TABLE tokens (
-    id TEXT PRIMARY KEY, name TEXT NOT NULL, scopes TEXT NOT NULL, secret_hash TEXT NOT NULL, prev_hash TEXT, prev_valid_until TEXT,
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, scopes TEXT NOT NULL, secret_hash TEXT NOT NULL, prev_hash TEXT, prev_valid_until TEXT, ttl_seconds INTEGER,
     created_at TEXT NOT NULL, expires_at TEXT NOT NULL, revoked_at TEXT, last_used_at TEXT, call_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX tokens_active_name ON tokens(name) WHERE revoked_at IS NULL;
@@ -114,11 +120,21 @@ class AuthStore:
             v = self._db.execute("PRAGMA user_version").fetchone()[0]
             if v == 0:
                 self._db.executescript(SCHEMA)
-            elif v == 1:      # v1 had no rotation: add the grace columns in place
-                with self._db:
-                    self._db.execute("ALTER TABLE tokens ADD COLUMN prev_hash TEXT")
-                    self._db.execute("ALTER TABLE tokens ADD COLUMN prev_valid_until TEXT")
-                    self._db.execute("PRAGMA user_version = 2")
+            elif v == 1:      # v1 had no rotation: add the columns in place, atomically, safe against a concurrent opener
+                self._db.isolation_level = None
+                try:
+                    self._db.execute("BEGIN IMMEDIATE")
+                    try:
+                        if self._db.execute("PRAGMA user_version").fetchone()[0] == 1:
+                            for stmt in UPGRADE_1_TO_2:
+                                self._db.execute(stmt)
+                            self._db.execute("PRAGMA user_version = 2")
+                        self._db.execute("COMMIT")
+                    except BaseException:
+                        self._db.execute("ROLLBACK")
+                        raise
+                finally:
+                    self._db.isolation_level = ""
             elif v != SCHEMA_VERSION:
                 raise AuthError(f"unknown auth database schema version {v}; refusing to use it")
         except BaseException:
@@ -144,8 +160,9 @@ class AuthStore:
         return TokenInfo(r["id"], r["name"], tuple(json.loads(r["scopes"])), _from(r["created_at"]), _from(r["expires_at"]),
                          _from(r["revoked_at"]), _from(r["last_used_at"]), r["call_count"])
 
-    def create(self, name, scopes=("read",), ttl=None):
-        """(id, token string); the string is shown once and never stored."""
+    def create(self, name, scopes=("read",), ttl=None, deliver=None):
+        """(id, token string); the string is shown once and never stored. `deliver(token)`, when given, runs INSIDE the transaction after
+        the row is written: if it raises, nothing is committed (no token nobody holds)."""
         if not isinstance(name, str) or not NAME_RE.match(name):
             self._deny("create", "bad token name: use lowercase letters, digits, '-', '_' or '.' (max 40)")
         scopes = sorted(set(scopes))
@@ -165,7 +182,10 @@ class AuthStore:
         with self._db:
             self._db.execute("INSERT INTO tokens (id, name, scopes, secret_hash, created_at, expires_at) VALUES (?,?,?,?,?,?)",
                              (tid, name, json.dumps(scopes), _sha(secret), _ts(now), _ts(now + ttl)))
+            self._db.execute("UPDATE tokens SET ttl_seconds=? WHERE id=?", (int(ttl.total_seconds()), tid))
             self._audit("create", token_id=tid, name=name, detail=f"scopes={','.join(scopes)} ttl={ttl}")
+            if deliver is not None:
+                deliver(f"{PREFIX}_{tid}_{secret}")
         return tid, f"{PREFIX}_{tid}_{secret}"
 
     def verify(self, token, required_scope=None) -> TokenInfo:
@@ -225,22 +245,31 @@ class AuthStore:
         return row["id"]
 
     def rotate(self, selector, grace=timedelta(0)):
-        """New secret, same id, scopes and lifetime (expiry restarts from now). The old secret stays valid for `grace` (at most
-        one day). Returns (id, token string); the string is shown once and never stored."""
+        """New secret, same id, scopes and lifetime (expiry restarts from now, the lifetime never grows). Refused for a revoked or an
+        expired token. The old secret stays valid for `grace` (at most one day, never past its own expiry). `grace` is a timedelta or
+        the CLI's text (parsed here so a bad value is audited). Returns (id, token string)."""
         row = self._db.execute("SELECT * FROM tokens WHERE id=? OR name=? ORDER BY (revoked_at IS NULL) DESC, created_at DESC LIMIT 1",
                                (selector, selector)).fetchone()
         if row is None:
             raise AuthError("no such token")
         ctx = {"token_id": row["id"], "name": row["name"]}
+        if isinstance(grace, str):
+            try:
+                grace = parse_ttl(grace)
+            except AuthError as e:
+                self._deny("rotate", f"bad grace: {e}", **ctx)
         if row["revoked_at"] is not None:
             self._deny("rotate", "token is revoked", **ctx)
+        now, old_expiry = self._now(), _from(row["expires_at"])
+        if now >= old_expiry:
+            self._deny("rotate", "token is expired: create a new one", **ctx)
         if grace < timedelta(0):
             self._deny("rotate", "grace cannot be negative", **ctx)
         if grace > MAX_GRACE:
             self._deny("rotate", f"grace too long: the maximum is {MAX_GRACE}", **ctx)
-        secret, now = secrets.token_hex(32), self._now()
-        lifetime = _from(row["expires_at"]) - _from(row["created_at"])
-        prev_hash, prev_until = (row["secret_hash"], _ts(now + grace)) if grace > timedelta(0) else (None, None)
+        secret = secrets.token_hex(32)
+        lifetime = min(timedelta(seconds=row["ttl_seconds"]) if row["ttl_seconds"] else old_expiry - _from(row["created_at"]), MAX_TTL)
+        prev_hash, prev_until = (row["secret_hash"], _ts(min(now + grace, old_expiry))) if grace > timedelta(0) else (None, None)
         with self._db:
             self._db.execute("UPDATE tokens SET secret_hash=?, prev_hash=?, prev_valid_until=?, expires_at=? WHERE id=?",
                              (_sha(secret), prev_hash, prev_until, _ts(now + lifetime), row["id"]))

@@ -67,7 +67,8 @@ def test_an_unwritable_file_revokes_the_new_token(run, tmp_path):
     blocker = tmp_path / "blocker"
     blocker.write_text("x")
     code, out = run("create", "reader", "--ttl", "7d", "--file", str(blocker / "sub" / "t"))
-    assert code == 1 and "revoked" in out and not tokens_in(out)
+    assert code == 1 and "no token was created" in out and not tokens_in(out)
+    assert run("list")[1].strip() == ""                                  # nothing was committed, not even a revoked row
     assert run("create", "reader", "--ttl", "7d")[0] == 0
 
 
@@ -84,6 +85,7 @@ def test_rotate_prints_a_new_token_and_the_old_one_dies_unless_graced(run, tmp_p
             store.verify(old, "read")
         store.verify(new[0], "read")
         code, out = run("rotate", "reader", "--grace", "1h")
+        assert code == 0
         newer = tokens_in(out)[0]
         store.verify(new[0], "read")
         store.verify(newer, "read")
@@ -102,7 +104,61 @@ def test_audit_lists_events_and_never_a_secret(run, tmp_path):
     path = tmp_path / "t"
     run("create", "reader", "--ttl", "7d", "--file", str(path))
     run("create", "bad", "--ttl", "365d")
-    run("rotate", "reader")
+    rc, rout = run("rotate", "reader")
+    assert rc == 0
+    new_secret = tokens_in(rout)[0].rsplit("_", 1)[1]
     code, out = run("audit")
-    assert code == 0 and "create" in out and "rotate" in out and "DENY" in out
+    assert new_secret not in out and code == 0 and "create" in out and "rotate" in out and "DENY" in out
     assert path.read_text().strip().rsplit("_", 1)[1] not in out
+
+
+def test_an_empty_file_argument_never_prints_the_token(run):
+    code, out = run("create", "reader", "--ttl", "7d", "--file", "")
+    assert code != 0 and not tokens_in(out)
+    assert run("list")[1].strip() == ""
+
+
+def test_a_failed_write_leaves_no_partial_file_and_no_token(run, tmp_path, monkeypatch):
+    from registrar import cli
+    path = tmp_path / "hub.token"
+
+    def short_write(p, token):
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+        raise OSError("disk full")
+    monkeypatch.setattr(cli, "_write_token_file", short_write)
+    code, out = run("create", "reader", "--ttl", "7d", "--file", str(path))
+    assert code == 1 and not tokens_in(out) and not path.exists()
+    assert run("list")[1].strip() == ""
+
+
+def test_a_symlinked_parent_directory_is_refused(run, tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    code, out = run("create", "reader", "--ttl", "7d", "--file", str(link / "hub.token"))
+    assert code == 1 and "symlink" in out and not tokens_in(out) and not (real / "hub.token").exists()
+    assert run("list")[1].strip() == ""
+
+
+def test_a_symlink_as_the_file_is_refused(run, tmp_path):
+    target = tmp_path / "elsewhere"
+    link = tmp_path / "hub.token"
+    link.symlink_to(target)
+    code, out = run("create", "reader", "--ttl", "7d", "--file", str(link))
+    assert code == 1 and not target.exists() and not tokens_in(out)
+
+
+def test_bad_or_empty_grace_is_refused_audited_and_the_old_token_stays_valid(run, tmp_path):
+    path = tmp_path / "t"
+    run("create", "reader", "--ttl", "7d", "--file", str(path))
+    for bad in ("", "x", "25h"):
+        code, out = run("rotate", "reader", "--grace", bad)
+        assert code == 1 and not tokens_in(out)
+    store = hub_auth.AuthStore(tmp_path / "home" / "secrets" / "api-auth.db", __import__("registrar").clock)
+    try:
+        store.verify(path.read_text().strip(), "read")                   # never rotated
+        assert sum(1 for r in store.audit() if r.event == "rotate" and not r.ok) == 3
+    finally:
+        store.close()

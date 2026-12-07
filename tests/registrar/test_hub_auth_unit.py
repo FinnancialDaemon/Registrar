@@ -94,12 +94,6 @@ def test_rotate_replaces_the_secret_keeps_id_scopes_and_lifetime(store):
         store.verify(old, "read")                                         # no grace: the old secret dies at once
     info = store.verify(new, "read")
     assert info.expires_at == store.clock.t + timedelta(days=10) and info.scopes == ("read",)
-    assert secret_not_stored(store, new)
-
-
-def secret_not_stored(store, token):
-    secret = token.rsplit("_", 1)[1]
-    return all(secret not in (r.detail or "") for r in store.audit())
 
 
 def test_rotate_grace_keeps_the_old_secret_until_it_ends_and_is_capped_at_one_day(store):
@@ -126,7 +120,7 @@ def test_rotate_refuses_a_revoked_or_unknown_token(store):
         store.rotate("nobody")
 
 
-def test_a_version_1_auth_database_is_upgraded_in_place(tmp_path):
+def test_a_version_1_auth_database_is_upgraded_in_place_keeping_every_row(tmp_path):
     import sqlite3
     path = tmp_path / "secrets" / "api-auth.db"
     path.parent.mkdir()
@@ -137,9 +131,98 @@ CREATE TABLE tokens (id TEXT PRIMARY KEY, name TEXT NOT NULL, scopes TEXT NOT NU
 CREATE UNIQUE INDEX tokens_active_name ON tokens(name) WHERE revoked_at IS NULL;
 CREATE TABLE audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, token_id TEXT, name TEXT, event TEXT NOT NULL, detail TEXT NOT NULL, ok INTEGER NOT NULL);
 PRAGMA user_version = 1;""")
+    import hashlib
+    secret = "a" * 64
+    tid = "0123456789abcdef"
+    db.execute("INSERT INTO tokens VALUES (?,?,?,?,?,?,NULL,NULL,7)",
+               (tid, "old", '["read"]', hashlib.sha256(secret.encode()).hexdigest(), T0.isoformat(), (T0 + timedelta(days=30)).isoformat()))
+    db.execute("INSERT INTO audit (at, token_id, name, event, detail, ok) VALUES (?,?,?,?,?,1)", (T0.isoformat(), tid, "old", "create", "legacy row"))
     db.commit()
     db.close()
     st = A.AuthStore(path, Clk())
-    _, token = st.create("r", ttl="1d")
-    st.rotate("r", grace=timedelta(hours=1))
-    assert st.verify(token, "read").name == "r"
+    (info,) = st.list()
+    assert info.id == tid and info.call_count == 7 and [r.detail for r in st.audit()] == ["legacy row"]
+    assert st.verify(f"rg_{tid}_{secret}", "read").name == "old"       # the old secret still works
+    st.rotate("old", grace=timedelta(hours=1))
+    st.close()
+    raw = sqlite3.connect(path)
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == 2
+    raw.close()
+    A.AuthStore(path, Clk()).close()                                    # a second open is a no-op, not a crash
+
+
+def test_the_upgrade_is_one_transaction_a_failure_leaves_version_1(tmp_path, monkeypatch):
+    import sqlite3
+    path = tmp_path / "secrets" / "api-auth.db"
+    path.parent.mkdir()
+    db = sqlite3.connect(path)
+    db.executescript("""
+CREATE TABLE tokens (id TEXT PRIMARY KEY, name TEXT NOT NULL, scopes TEXT NOT NULL, secret_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL, expires_at TEXT NOT NULL, revoked_at TEXT, last_used_at TEXT, call_count INTEGER NOT NULL DEFAULT 0);
+PRAGMA user_version = 1;""")
+    db.commit()
+    db.close()
+    monkeypatch.setattr(A, "UPGRADE_1_TO_2", ["ALTER TABLE tokens ADD COLUMN prev_hash TEXT", "ALTER TABLE nosuchtable ADD COLUMN x TEXT"])
+    with pytest.raises(sqlite3.OperationalError):
+        A.AuthStore(path, Clk())
+    raw = sqlite3.connect(path)
+    assert raw.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert "prev_hash" not in [r[1] for r in raw.execute("PRAGMA table_info(tokens)")]      # the first ALTER was rolled back too
+    raw.close()
+
+
+def test_repeated_rotations_never_grow_the_lifetime(store):
+    tid, _ = store.create("r", ttl="90d")
+    for day in (10, 20, 30, 40):
+        store.clock.t = T0 + timedelta(days=day)
+        store.rotate("r")
+        assert store.list()[0].expires_at == store.clock.t + timedelta(days=90) and store.list()[0].expires_at - store.clock.t <= A.MAX_TTL
+
+
+def test_rotate_refuses_an_expired_token_and_a_grace_never_outlives_the_old_expiry(store):
+    _, old = store.create("short", ttl="1d")
+    store.clock.t = T0 + timedelta(days=30)
+    with pytest.raises(A.AuthError, match="expired"):
+        store.rotate("short", grace=timedelta(hours=1))
+    with pytest.raises(A.AuthError, match="invalid token|expired"):
+        store.verify(old, "read")
+    assert any(r.event == "rotate" and not r.ok for r in store.audit())
+    store.clock.t = T0 + timedelta(days=30)
+    _, old2 = store.create("live", ttl="1h")
+    store.clock.t += timedelta(minutes=55)
+    store.rotate("live", grace=timedelta(days=1))
+    store.clock.t += timedelta(minutes=10)                              # the old secret's own expiry has passed
+    with pytest.raises(A.AuthError, match="invalid token"):
+        store.verify(old2, "read")
+
+
+def test_a_bad_grace_text_is_refused_and_audited(store):
+    store.create("r", ttl="1d")
+    for bad in ("", "x", "-1h", "0h"):
+        with pytest.raises(A.AuthError):
+            store.rotate("r", grace=bad)
+    assert sum(1 for r in store.audit() if r.event == "rotate" and not r.ok) == 4
+
+
+def test_no_secret_reaches_the_tokens_table_or_the_file_in_clear(store, tmp_path):
+    _, old = store.create("r", ttl="10d")
+    _, new = store.rotate("r", grace=timedelta(hours=1))
+    raw = (tmp_path / "secrets" / "api-auth.db").read_bytes().decode("latin-1")
+    for tok in (old, new):
+        assert tok.rsplit("_", 1)[1] not in raw
+    assert all(tok.rsplit("_", 1)[1] not in (r.detail or "") for tok in (old, new) for r in store.audit())
+
+
+def test_create_delivery_failure_rolls_the_token_back(store):
+    def boom(token):
+        raise OSError("disk full")
+    with pytest.raises(OSError):
+        store.create("r", ttl="1d", deliver=boom)
+    assert store.list() == []
+    store.create("r", ttl="1d")                                         # the name is free
+
+
+def test_create_delivers_the_token_before_it_commits(store):
+    seen = []
+    tid, token = store.create("r", ttl="1d", deliver=seen.append)
+    assert seen == [token] and store.list()[0].id == tid
