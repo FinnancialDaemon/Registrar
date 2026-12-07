@@ -34,7 +34,7 @@ def test_a_published_thesis_writes_its_outbox_row_in_the_same_transaction(hub):
 def test_if_the_outbox_row_cannot_be_written_the_thesis_is_not_stored(hub):
     d, desk = hub
     configure(d)
-    with connect(d["APP"]) as c:       # a clashing row: the transaction of ingest must roll back as a whole
+    with connect(d["FILER"]) as c:       # a clashing row: the transaction of ingest must roll back as a whole
         c.execute("INSERT INTO registrar.outbox (kind, subject, ref, event_time, payload) VALUES ('thesis_published', 'XYZ', 'th-idea-1', now(), '{}')")
     H.write(desk, H.make())
     assert [x.result for x in run_ingest(d, desk)] == ["rejected:conflict"]
@@ -93,14 +93,15 @@ def test_payloads_hold_only_registered_keys_and_no_model_text_or_submitter_field
 def test_outbox_is_append_only_unreadable_by_the_reader_and_done_rows_are_too(hub):
     d, desk = hub
     filed(d, desk)
-    with connect(d["APP"]) as c:
+    with connect(d["TRACKER"]) as c:
         c.execute("INSERT INTO registrar.outbox_done (outbox_id, outcome) SELECT id, 'delivered' FROM registrar.outbox")
     for t in ("outbox", "outbox_done"):
         for sql in (f"UPDATE registrar.{t} SET outbox_id = outbox_id" if t == "outbox_done" else f"UPDATE registrar.{t} SET kind = kind", f"DELETE FROM registrar.{t}", f"TRUNCATE registrar.{t}"):
             with connect(d["OWNER"]) as c, pytest.raises(errors.Error):
                 c.execute(sql)
-            with connect(d["APP"]) as c, pytest.raises(errors.Error):
-                c.execute(sql)
+            for role in ("FILER", "TRACKER"):
+                with connect(d[role]) as c, pytest.raises(errors.Error):
+                    c.execute(sql)
         with connect(d["RO"]) as c, pytest.raises(errors.InsufficientPrivilege):
             c.execute(f"SELECT * FROM registrar.{t}")
 
@@ -135,7 +136,7 @@ def test_relay_drains_the_real_outbox_in_order_and_survives_the_receiver_being_d
     tok = tmp_path / "eh.token"
     tok.write_text("eh_x_y\n")
     os.chmod(tok, 0o600)
-    store = hub_relay.PgOutbox(d["APP"])
+    store = hub_relay.PgOutbox(d["TRACKER"])
     r = hub_relay.Relay(store, clock, url=rcv.url, token_file=str(tok), rng=lambda: 0.0)
     rcv.status = 503
     assert r.step() == 1.0 and q(d["OWNER"], "SELECT count(*) FROM registrar.outbox_done") == [(0,)]
@@ -156,7 +157,7 @@ def test_cli_relay_once(hub, monkeypatch, tmp_path, capsys):
     tok = tmp_path / "eh.token"
     tok.write_text("eh_x_y\n")
     os.chmod(tok, 0o600)
-    monkeypatch.setenv("REGISTRAR_DSN", d["APP"])
+    monkeypatch.setenv("REGISTRAR_TRACKER_DSN", d["TRACKER"])
     monkeypatch.setenv("EVENTHUB_URL", rcv.url)
     monkeypatch.setenv("EVENTHUB_TOKEN_FILE", str(tok))
     assert main(["--plane", "hub", "relay", "--once"]) == 0

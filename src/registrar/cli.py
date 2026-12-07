@@ -115,10 +115,13 @@ def _tty_confirm(prompt: str) -> str | None:
         return None
 
 
-def _app_dsn() -> str:
-    d = config.dsn("app")
+def _app_dsn(role: str = "app") -> str:
+    """The DSN of a job role, plane-checked. Under plane=hub the jobs have their own roles (migration 0032): `filer` and `tracker`;
+    registrar_app is never a fallback for them (it holds no right on the Hub record)."""
+    d = config.dsn(role)
     if not d:
-        raise RuntimeError("set REGISTRAR_DSN (registrar_app connection string): env or <home>/secrets/db.env")
+        var, who = config.ROLE_VARS[role], f"registrar_{'app' if role == 'app' else role}"
+        raise RuntimeError(f"set {var} ({who} connection string): env or <home>/secrets/db.env")
     try:
         c = psycopg.connect(d, autocommit=True, connect_timeout=5)
     except psycopg.OperationalError:
@@ -184,7 +187,7 @@ def _run(ns, source) -> int:
     if ns.cmd == "ingest":
         src = source or prices.default_source()
         desk = Path(ns.desk).expanduser() if ns.desk else config.home() / "desk"
-        rs = hub_ingest.ingest_dir(_app_dsn(), desk, hub_ingest.calendar_from_source(src))
+        rs = hub_ingest.ingest_dir(_app_dsn("filer"), desk, hub_ingest.calendar_from_source(src))
         print(hub_ingest.format_results(rs))
         return 1 if any(r.result.startswith("rejected") for r in rs) else 0
     if ns.cmd == "settings":
@@ -195,8 +198,8 @@ def _run(ns, source) -> int:
                 return 1
             print(f"{ns.key} = {hub_settings.set_value(odsn, ns.key, ns.value)}")
         else:
-            with psycopg.connect(_app_dsn(), autocommit=True) as c:
-                for k, v in hub_settings.show(c).items():
+            with psycopg.connect(_ro_dsn(), autocommit=True) as c:        # the reader's view of the latest values: no right on the base table is needed
+                for k, v in hub_settings.show_reader(c).items():
                     print(f"{k} = {v if v is not None else 'UNSET'}")
         return 0
     if ns.cmd == "token":
@@ -215,7 +218,7 @@ def _run(ns, source) -> int:
     if ns.cmd == "relay":
         return _relay(ns)
     if ns.cmd == "gate-snapshot":
-        print(json.dumps(hub_gate.snapshot(_app_dsn()), sort_keys=True, indent=1))
+        print(json.dumps(hub_gate.snapshot(_app_dsn("tracker")), sort_keys=True, indent=1))
         return 0
     if ns.cmd == "filing" and ns.sub == "ingest":
         return _ingest(ns)
@@ -244,9 +247,9 @@ def _run(ns, source) -> int:
     if ns.cmd == "track" and plane.current() == "hub":
         if ns.rule_version or ns.rerun or ns.instance:
             raise ValueError("under plane=hub, track takes no --rule-version, --rerun or --instance (the rule is hub-shadow-1)")
-        res = hub_track.run_track(_app_dsn(), source or prices.default_source())
+        res = hub_track.run_track(_app_dsn("tracker"), source or prices.default_source())
         print("track: " + json.dumps(res))
-        print("gate: " + hub_gate.snapshot(_app_dsn())["state"])     # a gate_snapshot row after every tracking run (registrar-hub.md section 7)
+        print("gate: " + hub_gate.snapshot(_app_dsn("tracker"))["state"])     # a gate_snapshot row after every tracking run (registrar-hub.md section 7)
         return 1 if res["errors"] else 0
     if ns.cmd == "track":
         src = source or prices.default_source()
@@ -268,7 +271,7 @@ def _relay(ns) -> int:
               "(a mode-600 file with the publish token of source `registrar`); nothing was sent")
         return 1
     tfile = (os.environ.get("EVENTHUB_TOKEN_FILE") or "").strip() or str(config.home() / "secrets" / "eventhub.token")
-    store = hub_relay.PgOutbox(_app_dsn())
+    store = hub_relay.PgOutbox(_app_dsn("tracker"))
     relay = hub_relay.Relay(store, clock, url=url, token_file=tfile, out=print)
     if not ns.once:
         stop = threading.Event()

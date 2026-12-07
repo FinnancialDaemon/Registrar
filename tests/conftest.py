@@ -10,7 +10,7 @@ import pytest
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 ENV_FILE = Path(os.environ.get("REGISTRAR_TEST_ENV", "~/.config/registrar/test.env")).expanduser()
 KEYS = ("OWNER", "APP", "RO", "PREDICTOR", "RELEASE")
-HUB_KEYS = ("HUB_OWNER", "HUB_APP", "HUB_RO")   # a SEPARATE database made for plane=hub (e.g. registrar_hub_test); the Hub tests skip without it
+HUB_KEYS = ("HUB_OWNER", "HUB_APP", "HUB_RO", "HUB_FILER", "HUB_TRACKER")   # a SEPARATE database made for plane=hub (e.g. registrar_hub_test); the Hub tests skip without it
 
 
 def _load():
@@ -101,13 +101,13 @@ def pg():
 @pytest.fixture(scope="session")
 def hub_pg():
     """The Hub test database (plane=hub), rebuilt from empty once per session by `registrar migrate --plane hub`. Returns
-    {"OWNER", "APP", "RO"} DSNs. Skips when REGISTRAR_TEST_HUB_{OWNER,APP,RO}_DSN are not set."""
+    {"OWNER", "APP", "RO", "FILER", "TRACKER"} DSNs. Skips when REGISTRAR_TEST_HUB_{OWNER,APP,RO,FILER,TRACKER}_DSN are not set."""
     import psycopg
 
     from registrar.migrate import migrate
 
     if not all(TEST_DSNS[k] for k in HUB_KEYS):
-        pytest.skip("set REGISTRAR_TEST_HUB_{OWNER,APP,RO}_DSN (a separate database) to run the Hub Postgres tests")
+        pytest.skip("set REGISTRAR_TEST_HUB_{OWNER,APP,RO,FILER,TRACKER}_DSN (a separate database) to run the Hub Postgres tests")
     with psycopg.connect(TEST_DSNS["HUB_OWNER"], autocommit=True) as c:
         c.execute("DROP SCHEMA IF EXISTS registrar CASCADE")
         c.execute("DROP SCHEMA IF EXISTS predictor CASCADE")

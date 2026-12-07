@@ -13,6 +13,8 @@ ROLE_VARS = {
     "app": "REGISTRAR_DSN",          # registrar_app: INSERT/SELECT on schema registrar
     "ro": "REGISTRAR_RO_DSN",        # registrar_ro: SELECT on both schemas
     "predictor": "REGISTRAR_PREDICTOR_DSN",  # predictor_app: full on schema predictor
+    "filer": "REGISTRAR_FILER_DSN",          # registrar_filer: Registrar-Hub ingest job (plane=hub; migration 0032)
+    "tracker": "REGISTRAR_TRACKER_DSN",      # registrar_tracker: Registrar-Hub tracking, gate and relay jobs (plane=hub; migration 0032)
     "release": "REGISTRAR_RELEASE_DSN",      # registrar_release: the only role that can release a held Counsel verdict (`gate release`)
 }
 

@@ -119,7 +119,7 @@ def test_stats_count_submitter_grades_without_ticker(api):
 def test_gate_route_shows_the_latest_snapshot(api):
     d, desk, get = api
     assert get("/v1/gate")[1]["gates"] == []
-    hub_gate.snapshot(d["APP"], now=H.NOW)
+    hub_gate.snapshot(d["TRACKER"], now=H.NOW)
     s, b = get("/v1/gate")
     assert b["state"] == "closed: unset" and b["gates"][0]["report"]["missing"]
 

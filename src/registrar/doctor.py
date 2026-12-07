@@ -30,6 +30,10 @@ def run() -> list[Result]:
             out += _checks(c, who)
     except psycopg.Error as e:
         return out + [Result("FAIL", "connect", e.__class__.__name__)]
+    if plane.current() == "hub":
+        for role, who in (("filer", "registrar_filer"), ("tracker", "registrar_tracker")):
+            if not config.dsn(role):
+                out.append(Result("WARN", "hub job dsn", f"no {config.ROLE_VARS[role]} ({who} connection string): the Hub job that needs it will refuse"))
     ro = config.dsn("ro")
     if ro:
         try:
@@ -70,6 +74,8 @@ def _checks(c, who: str) -> list[Result]:
                 bad.append(f"{t}: {who} holds {priv}")
     out.append(Result("FAIL", "append-only", "; ".join(bad)) if bad
                else Result("OK", "append-only", f"{len(tables)} registrar tables: triggers present, no UPDATE/DELETE/TRUNCATE for {who}"))
+    if c.execute("SELECT to_regclass('registrar.idea')").fetchone()[0]:
+        out.append(check_hub_custody(c))
     if c.execute("SELECT has_schema_privilege(current_user, 'predictor', 'CREATE')").fetchone()[0]:
         out.append(Result("FAIL", "privileges", f"{who} can create in schema predictor"))
     if c.execute("SELECT to_regclass('registrar.filing_releases')").fetchone()[0]:
@@ -77,6 +83,36 @@ def _checks(c, who: str) -> list[Result]:
     if c.execute("SELECT to_regclass('registrar.sim_orders')").fetchone()[0]:
         out += [check_sim_orders(c), check_quote_free(c), check_archive(c), check_lineages(c), check_rules(c), check_verdict_guard(c)]
     return out
+
+
+HUB_BASE = ("idea", "draft", "verdict", "thesis_version", "thesis_event", "outcome", "idea_grade", "rejection", "gate_snapshot", "hub_settings",
+            "outbox", "outbox_done")
+HUB_PRIVS = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER")
+# migration 0032 (registrar-hub.md section 3): exactly these rights on the Hub base tables; every other role (app, reader, predictor) has none
+HUB_FILER = {t: {"INSERT", "SELECT"} for t in ("idea", "draft", "verdict", "thesis_version", "thesis_event", "rejection", "outbox")} | {"hub_settings": {"SELECT"}}
+HUB_TRACKER = ({t: {"INSERT", "SELECT"} for t in ("thesis_event", "outcome", "idea_grade", "gate_snapshot", "outbox", "outbox_done")}
+               | {t: {"SELECT"} for t in ("idea", "thesis_version", "hub_settings")})
+HUB_CUSTODY = {"registrar_filer": HUB_FILER, "registrar_tracker": HUB_TRACKER, "registrar_app": {}, "registrar_ro": {}, "predictor_app": {}}
+
+
+def check_hub_custody(c) -> Result:
+    """Role-level custody of the Hub record: each role holds exactly its rights on the base tables (the reader, the app role and the
+    predictor none, so none of them can read a submitter row). A role that does not exist yet is a WARN; any difference is a FAIL."""
+    problems, missing = [], []
+    for role, want in HUB_CUSTODY.items():
+        if not c.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone():
+            missing.append(role)
+            continue
+        for t in HUB_BASE:
+            have = {p for p in HUB_PRIVS if c.execute("SELECT has_table_privilege(%s, %s, %s)", (role, f"registrar.{t}", p)).fetchone()[0]}
+            if have != want.get(t, set()):
+                extra, lack = sorted(have - want.get(t, set())), sorted(want.get(t, set()) - have)
+                problems.append(f"{role} on {t}:" + (f" extra {','.join(extra)}" if extra else "") + (f" lacks {','.join(lack)}" if lack else ""))
+    if problems:
+        return Result("FAIL", "hub custody", "; ".join(problems) + " (re-run scripts/create_pg_role.sql, or `SELECT registrar.grant_hub_custody()` as the owner)")
+    if missing:
+        return Result("WARN", "hub custody", f"role(s) {', '.join(missing)} do not exist: run scripts/create_pg_role.sql")
+    return Result("OK", "hub custody", "filer, tracker, app, reader, predictor hold exactly their rights on the Hub base tables; no UPDATE/DELETE/TRUNCATE for any")
 
 
 RELEASE_ROLE = "registrar_release"

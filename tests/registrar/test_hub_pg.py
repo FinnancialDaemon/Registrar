@@ -40,7 +40,7 @@ def configure(dsns, lag=2, symbol="SPY"):
 
 def run_ingest(dsns, desk, at=H.RECEIVED, cal=None):
     with clock.frozen(at):
-        return hub_ingest.ingest_dir(dsns["APP"], desk, cal or H.calendar(), now=at)
+        return hub_ingest.ingest_dir(dsns["FILER"], desk, cal or H.calendar(), now=at)
 
 
 def q(dsn, sql, *a):
@@ -216,6 +216,8 @@ def test_unset_max_filing_lag_refuses_everything_and_says_why(hub):
 def test_cli_refuses_with_the_reason_when_the_lag_is_unset(hub, monkeypatch, capsys):
     d, desk = hub
     monkeypatch.setenv("REGISTRAR_DSN", d["APP"])
+    monkeypatch.setenv("REGISTRAR_FILER_DSN", d["FILER"])
+    monkeypatch.setenv("REGISTRAR_RO_DSN", d["RO"])
     monkeypatch.setenv("REGISTRAR_OWNER_DSN", d["OWNER"])
     H.write(desk, H.make())
     assert main(["--plane", "hub", "ingest", "--desk", str(desk)], source=H.FakePrices(H.market())) == 1
@@ -262,10 +264,10 @@ def test_no_update_delete_or_truncate_on_any_hub_table(hub, table):
     H.write(desk, H.make(idea_id="x"), name="bad", bundle_sha256="0" * 64)
     run_ingest(d, desk)
     track(d, H.FakePrices(H.market()))
-    with connect(d["APP"]) as c:
+    with connect(d["TRACKER"]) as c:
         c.execute("INSERT INTO registrar.gate_snapshot (horizon, at, state, report) VALUES ('swing', now(), 'closed: unset', '{}')")
     assert q(d["OWNER"], f"SELECT count(*) FROM registrar.{table}")[0][0] >= 1
-    for role in ("APP", "OWNER"):                                              # the privilege AND the trigger: even the owner cannot
+    for role in ("FILER", "TRACKER", "OWNER"):                                              # the privilege AND the trigger: even the owner cannot
         with connect(d[role]) as c:
             for sql in (f"UPDATE registrar.{table} SET ingest_time = now()", f"DELETE FROM registrar.{table}", f"TRUNCATE registrar.{table} CASCADE"):
                 with pytest.raises((errors.InsufficientPrivilege, errors.RaiseException)):
@@ -280,7 +282,7 @@ def test_reader_sees_public_rows_only_and_nothing_about_a_submitter(hub):
     H.write(desk, H.make(idea_id="sub", origin="user", visibility="submitter", verdict="reject", symbol="ABC"), name="b")
     H.write(desk, H.make(idea_id="usr", origin="user", visibility="public"), name="c")
     assert sorted(x.result for x in run_ingest(d, desk)) == ["ingested"] * 3
-    assert q(d["APP"], "SELECT count(*) FROM registrar.idea") == [(3,)]
+    assert q(d["OWNER"], "SELECT count(*) FROM registrar.idea") == [(3,)]
     assert q(d["RO"], "SELECT idea_id, origin FROM registrar.public_idea ORDER BY idea_id") == [("pub", "system"), ("usr", "user")]
     for v in ("public_draft", "public_verdict", "public_thesis_version", "public_thesis_event"):
         text = json.dumps([list(map(str, r)) for r in q(d["RO"], f"SELECT * FROM registrar.{v}")])
@@ -305,7 +307,7 @@ def test_no_submitter_token_or_submission_column_exists_anywhere(hub):
 # ------------------------------------------------------------------------------------------------ tracking and grades
 def track(d, prices, at=H.NOW):
     with clock.frozen(at):
-        return hub_track.run_track(d["APP"], prices, now=at)
+        return hub_track.run_track(d["TRACKER"], prices, now=at)
 
 
 def filed(d, desk, **kw):
@@ -416,6 +418,8 @@ def test_every_idea_is_graded_even_without_a_plan_or_with_a_rejection(hub):
 def test_cli_ingest_and_track_end_to_end(hub, monkeypatch, capsys):
     d, desk = hub
     monkeypatch.setenv("REGISTRAR_DSN", d["APP"])
+    monkeypatch.setenv("REGISTRAR_FILER_DSN", d["FILER"])
+    monkeypatch.setenv("REGISTRAR_TRACKER_DSN", d["TRACKER"])
     configure(d)
     H.write(desk, H.make())
     prices = H.FakePrices(H.market())
@@ -453,12 +457,14 @@ def test_an_unreadable_calendar_refuses_instead_of_waving_everything_through(hub
     assert q(d["OWNER"], "SELECT count(*) FROM registrar.idea") == [(0,)] and not (desk / "receipts").exists()
 
 
-def test_the_owners_numbers_are_not_writable_by_the_app_role(hub):
+def test_the_owners_numbers_are_not_writable_by_any_job_role(hub):
     d, _ = hub
-    with connect(d["APP"]) as c, pytest.raises(errors.InsufficientPrivilege):
-        c.execute("INSERT INTO registrar.hub_settings (key, value) VALUES ('max_filing_lag_sessions', '9999')")
-    with connect(d["APP"]) as c:
-        assert c.execute("SELECT count(*) FROM registrar.hub_settings").fetchone() == (0,)      # it still reads them
+    for role in ("APP", "FILER", "TRACKER"):
+        with connect(d[role]) as c, pytest.raises(errors.InsufficientPrivilege):
+            c.execute("INSERT INTO registrar.hub_settings (key, value) VALUES ('max_filing_lag_sessions', '9999')")
+    for role in ("FILER", "TRACKER"):
+        with connect(d[role]) as c:
+            assert c.execute("SELECT count(*) FROM registrar.hub_settings").fetchone() == (0,)      # the jobs still read them
 
 
 def test_reader_views_are_security_barriers(hub):

@@ -26,7 +26,7 @@ def test_snapshot_with_nothing_set_is_closed_unset_and_names_every_missing_numbe
     d, desk = hub
     filed(d, desk)
     track(d, H.FakePrices(H.market()))
-    r = hub_gate.snapshot(d["APP"], now=H.NOW)
+    r = hub_gate.snapshot(d["TRACKER"], now=H.NOW)
     assert r["state"] == "closed: unset" and set(r["missing"]) == set(hub_settings.GATE_KEYS) and r["n"] == 1
     assert q(d["OWNER"], "SELECT horizon, state FROM registrar.gate_snapshot") == [("SWING", "closed: unset")]
 
@@ -40,27 +40,27 @@ def test_only_closed_filled_outcomes_of_published_theses_count(hub):
     track(d, H.FakePrices(H.market()))
     assert q(d["OWNER"], "SELECT count(*) FROM registrar.outcome") == [(2,)]
     set_all(d)
-    r = hub_gate.snapshot(d["APP"], now=H.NOW)
+    r = hub_gate.snapshot(d["TRACKER"], now=H.NOW)
     assert r["n"] == 1 and r["clusters"] == 1 and r["mean_excess_pct"] == "5.000000"
     assert r["state"] == "open"            # n=1 >= 1, span 1 day, mean 5 >= 0, every resample is 5 so the lower bound is 5 > 0
     set_all(d, gate_min_closed_filled="2")
-    assert hub_gate.snapshot(d["APP"], now=H.NOW)["state"] == "closed: criteria"
+    assert hub_gate.snapshot(d["TRACKER"], now=H.NOW)["state"] == "closed: criteria"
 
 
 def test_snapshots_are_append_only_and_the_legacy_gate_table_stays_readable(hub):
     d, desk = hub
-    hub_gate.snapshot(d["APP"], now=H.NOW)
-    hub_gate.snapshot(d["APP"], now=H.NOW)
+    hub_gate.snapshot(d["TRACKER"], now=H.NOW)
+    hub_gate.snapshot(d["TRACKER"], now=H.NOW)
     assert q(d["OWNER"], "SELECT count(*) FROM registrar.gate_snapshot") == [(2,)]
     with connect(d["OWNER"]) as c, pytest.raises(errors.Error):
         c.execute("UPDATE registrar.gate_snapshot SET state = 'open'")
-    assert q(d["APP"], "SELECT count(*) FROM registrar.gate") == [(0,)]         # v1.4 table: still there, still readable
+    assert q(d["OWNER"], "SELECT count(*) FROM registrar.gate") == [(0,)]         # v1.4 table: still there, still readable
 
 
 def test_the_reader_sees_snapshots_and_settings_only_through_views(hub):
     d, desk = hub
     set_all(d)
-    hub_gate.snapshot(d["APP"], now=H.NOW)
+    hub_gate.snapshot(d["TRACKER"], now=H.NOW)
     assert q(d["RO"], "SELECT state FROM registrar.public_gate_snapshot") == [("closed: criteria",)]
     assert dict(q(d["RO"], "SELECT key, value FROM registrar.reader_settings"))["confidence_level"] == "0.90"
     for t in ("gate_snapshot", "hub_settings"):
@@ -71,6 +71,7 @@ def test_the_reader_sees_snapshots_and_settings_only_through_views(hub):
 def test_cli_gate_snapshot_and_track_append_a_snapshot(hub, monkeypatch, capsys):
     d, desk = hub
     monkeypatch.setenv("REGISTRAR_DSN", d["APP"])
+    monkeypatch.setenv("REGISTRAR_TRACKER_DSN", d["TRACKER"])
     prices = H.FakePrices(H.market())
     with clock.frozen(H.NOW):
         assert main(["--plane", "hub", "gate-snapshot"]) == 0

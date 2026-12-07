@@ -29,7 +29,7 @@ One grader (`labelling`, pure, versioned by `rule_version`) grades both, so repl
 
 ## 2. Setup
 
-**Roles and database.** Five PostgreSQL roles: `registrar_owner` (migrations only), `registrar_app` (insert and select on `registrar`, append-only, but not on `filing_releases` or `filing_events`), `registrar_release` (the only role that can release a held Counsel verdict, see section 4a), `registrar_ro` (select on both schemas), `predictor_app` (full on `predictor`). Create them once as a Postgres superuser (it prompts, hidden, for each password; the script contains none):
+**Roles and database.** Seven PostgreSQL roles (two of them, `registrar_filer` and `registrar_tracker`, only matter on a `plane=hub` database: migration 0032 gives the ingest job and the tracking, gate and relay jobs their own rights and takes every right on the Hub base tables from `registrar_app`; their DSNs are `REGISTRAR_FILER_DSN` and `REGISTRAR_TRACKER_DSN`, and the Hub's reader is `registrar_ro`). The five: `registrar_owner` (migrations only), `registrar_app` (insert and select on `registrar`, append-only, but not on `filing_releases` or `filing_events`), `registrar_release` (the only role that can release a held Counsel verdict, see section 4a), `registrar_ro` (select on both schemas), `predictor_app` (full on `predictor`). Create them once as a Postgres superuser (it prompts, hidden, for each password; the script contains none):
 
     sudo -u postgres psql -X -d postgres -v dbname=registrar -v set_password=1 -f scripts/create_pg_role.sql
 

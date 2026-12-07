@@ -59,6 +59,12 @@ def get(conn, key: str) -> str | None:
     return r[0] if r else None
 
 
+def show_reader(conn) -> dict:
+    """Like `show`, through the reader's view (registrar_ro has no right on the base table)."""
+    have = dict(conn.execute("SELECT key, value FROM registrar.reader_settings").fetchall())
+    return {k: have.get(k) for k in KEYS}
+
+
 def require(conn, key: str, why: str) -> str:
     v = get(conn, key)
     if v is None:
