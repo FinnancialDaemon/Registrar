@@ -13,9 +13,9 @@ from . import hub_stats as ST
 THESES_SQL = (
     "WITH ev AS (SELECT thesis_id, array_agg(kind ORDER BY event_id) AS kinds, min(event_id) FILTER (WHERE kind = 'filed') AS seq "
     "FROM registrar.public_thesis_event GROUP BY thesis_id) "
-    "SELECT t.thesis_id, t.version, i.symbol, i.origin, i.plan_date, t.plan, t.derived, t.snapshot, t.evidence, ev.kinds, ev.seq "
+    "SELECT t.thesis_id, t.version, i.symbol, i.origin, i.plan_date, i.received_at, t.plan, t.derived, t.snapshot, t.evidence, ev.kinds, ev.seq "
     "FROM registrar.public_thesis_version t JOIN registrar.public_idea i USING (idea_id) JOIN ev USING (thesis_id) ")
-COLS = ("thesis_id", "version", "ticker", "origin", "plan_date", "plan", "derived", "snapshot", "evidence", "kinds", "seq")
+COLS = ("thesis_id", "version", "ticker", "origin", "plan_date", "received_at", "plan", "derived", "snapshot", "evidence", "kinds", "seq")
 
 
 class PgRepo:

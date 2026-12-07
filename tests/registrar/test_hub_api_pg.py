@@ -1,5 +1,6 @@
 """The Hub read API over a real Postgres through the registrar_ro views: visibility, paging, stats, gate, end to end over HTTP."""
 import json
+from datetime import datetime
 import threading
 import urllib.error
 import urllib.request
@@ -22,7 +23,7 @@ def api(hub, tmp_path):
     d, desk = hub
     auth = tmp_path / "api-auth.db"
     store = hub_auth.AuthStore(auth, clock)
-    _, token = store.create("reader")
+    _, token = store.create("reader", ttl="30d")
     app = hub_api.HubApp(hub_api.Ctx(repo=hub_repo.PgRepo(d["RO"]), auth_db=auth, clock=clock))
     h = {"Authorization": f"Bearer {token}"}
 
@@ -129,7 +130,7 @@ def test_end_to_end_over_http_with_the_cli_token(hub, monkeypatch, capsys, tmp_p
     filed(d, desk)
     monkeypatch.setenv("REGISTRAR_DSN", d["APP"])
     monkeypatch.setenv("REGISTRAR_RO_DSN", d["RO"])
-    assert main(["--plane", "hub", "token", "create", "desk-reader"]) == 0
+    assert main(["--plane", "hub", "token", "create", "desk-reader", "--ttl", "30d"]) == 0
     token = next(w for w in capsys.readouterr().out.split() if w.startswith("rg_"))
     app = hub_api.HubApp(hub_api.Ctx(repo=hub_repo.PgRepo(d["RO"]), auth_db=hub_auth_path(), clock=clock))
     srv = hub_api.make_server(app.ctx, port=0)
@@ -149,3 +150,11 @@ def test_end_to_end_over_http_with_the_cli_token(hub, monkeypatch, capsys, tmp_p
 def hub_auth_path():
     from registrar import config
     return config.home() / "secrets" / "api-auth.db"
+
+
+def test_received_at_in_the_listing_is_the_hub_ingest_stamp(api):
+    d, desk, get = api
+    two_ideas(d, desk)
+    stamp = q(d["RO"], "SELECT received_at FROM registrar.public_idea WHERE idea_id = 'pub'")[0][0]
+    t = get("/v1/theses")[1]["theses"][0]
+    assert datetime.fromisoformat(t["received_at"]) == stamp

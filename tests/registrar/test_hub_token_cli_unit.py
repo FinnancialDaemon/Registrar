@@ -1,0 +1,108 @@
+"""`registrar --plane hub token create|list|revoke|rotate|audit`, aligned with the feeders: --ttl required (no default, at most 90 days),
+--file writes the token mode 600 and prints only the path, rotate with an optional grace of at most one day, audit. No PostgreSQL needed."""
+import os
+import stat
+
+import pytest
+
+from registrar import hub_auth
+from registrar.cli import main
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture()
+def run(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("REGISTRAR_HOME", str(tmp_path / "home"))
+
+    def f(*args):
+        capsys.readouterr()
+        code = main(["--plane", "hub", "token", *args])
+        out = capsys.readouterr()
+        return code, out.out + out.err
+    return f
+
+
+def tokens_in(text):
+    return [w for w in text.split() if w.startswith("rg_")]
+
+
+def test_create_without_ttl_is_a_usage_error_and_creates_nothing(run, tmp_path):
+    code, out = run("create", "reader")
+    assert code == 2 and "ttl" in out and not tokens_in(out)
+    assert run("list")[1].strip() == ""
+
+
+def test_create_over_90_days_is_refused(run):
+    code, out = run("create", "reader", "--ttl", "91d")
+    assert code == 1 and "ttl too long" in out and not tokens_in(out)
+    assert run("create", "reader", "--ttl", "90d")[0] == 0
+
+
+def test_create_prints_the_token_once_like_the_feeders(run):
+    code, out = run("create", "reader", "--ttl", "30d")
+    assert code == 0 and len(tokens_in(out)) == 1
+    assert tokens_in(run("list")[1]) == [] and "reader" in run("list")[1]
+
+
+def test_create_with_file_writes_mode_600_and_prints_only_the_path(run, tmp_path):
+    path = tmp_path / "out" / "hub.token"
+    code, out = run("create", "reader", "--ttl", "7d", "--file", str(path))
+    assert code == 0 and str(path) in out and not tokens_in(out)
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    token = path.read_text().strip()
+    assert token.startswith("rg_") and token not in out
+    assert token.rsplit("_", 1)[1] not in out
+
+
+def test_create_with_file_never_overwrites_and_creates_no_token(run, tmp_path):
+    path = tmp_path / "hub.token"
+    path.write_text("keep")
+    code, out = run("create", "reader", "--ttl", "7d", "--file", str(path))
+    assert code == 1 and "already exists" in out and path.read_text() == "keep"
+    assert run("create", "reader", "--ttl", "7d")[0] == 0           # the name is still free: nothing was created
+
+
+def test_an_unwritable_file_revokes_the_new_token(run, tmp_path):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x")
+    code, out = run("create", "reader", "--ttl", "7d", "--file", str(blocker / "sub" / "t"))
+    assert code == 1 and "revoked" in out and not tokens_in(out)
+    assert run("create", "reader", "--ttl", "7d")[0] == 0
+
+
+def test_rotate_prints_a_new_token_and_the_old_one_dies_unless_graced(run, tmp_path, monkeypatch):
+    path = tmp_path / "hub.token"
+    run("create", "reader", "--ttl", "7d", "--file", str(path))
+    old = path.read_text().strip()
+    code, out = run("rotate", "reader")
+    new = tokens_in(out)
+    assert code == 0 and len(new) == 1 and new[0] != old and new[0].split("_")[1] == old.split("_")[1]
+    store = hub_auth.AuthStore(tmp_path / "home" / "secrets" / "api-auth.db", __import__("registrar").clock)
+    try:
+        with pytest.raises(hub_auth.AuthError):
+            store.verify(old, "read")
+        store.verify(new[0], "read")
+        code, out = run("rotate", "reader", "--grace", "1h")
+        newer = tokens_in(out)[0]
+        store.verify(new[0], "read")
+        store.verify(newer, "read")
+    finally:
+        store.close()
+
+
+def test_rotate_grace_over_one_day_is_refused(run):
+    run("create", "reader", "--ttl", "7d")
+    code, out = run("rotate", "reader", "--grace", "25h")
+    assert code == 1 and "grace too long" in out and not tokens_in(out)
+    assert run("rotate", "nobody")[0] == 1
+
+
+def test_audit_lists_events_and_never_a_secret(run, tmp_path):
+    path = tmp_path / "t"
+    run("create", "reader", "--ttl", "7d", "--file", str(path))
+    run("create", "bad", "--ttl", "365d")
+    run("rotate", "reader")
+    code, out = run("audit")
+    assert code == 0 and "create" in out and "rotate" in out and "DENY" in out
+    assert path.read_text().strip().rsplit("_", 1)[1] not in out

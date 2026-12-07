@@ -21,7 +21,7 @@ class Clk:
 
 
 def thesis(i, kinds=("filed", "published"), origin="system"):
-    return {"thesis_id": f"th-{i}", "version": 1, "ticker": "XYZ", "origin": origin, "plan_date": date(2026, 3, 2), "seq": i,
+    return {"thesis_id": f"th-{i}", "version": 1, "ticker": "XYZ", "origin": origin, "plan_date": date(2026, 3, 2), "received_at": T0, "seq": i,
             "plan": {"ticker": "XYZ", "entry_price": "100", "stop_price": "95", "target_price": "110", "entry_valid_until": "2026-03-06",
                      "time_stop_date": "2026-03-11", "rationale": "model text"},
             "derived": {"risk_reward": "2.000000"}, "snapshot": {"reference_price": "99.50"}, "evidence": [{"ref": "https://x/y"}], "kinds": list(kinds)}
@@ -72,7 +72,7 @@ def make(tmp_path):
         auth = tmp_path / f"api-auth{len(count)}.db"
         ctx = A.Ctx(repo=repo or FakeRepo(), auth_db=auth, clock=Clk(), **kw)
         st = hub_auth.AuthStore(auth, Clk())
-        _, token = st.create("reader")
+        _, token = st.create("reader", ttl="30d")
         return A.HubApp(ctx), {"Authorization": f"Bearer {token}"}, token
     return f
 
@@ -183,3 +183,13 @@ def test_server_binds_loopback_only_and_answers_over_http(make):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_thesis_summary_carries_received_at_as_an_additive_field(make):
+    app, h, _ = make()
+    s, b = get(app, "/v1/theses?limit=1", h)
+    t = b["theses"][0]
+    assert t["received_at"] == "2026-03-20T22:00:00+00:00"
+    assert set(t) == {"thesis_id", "version", "ticker", "origin", "plan_date", "received_at", "state", "published", "status", "plan", "risk_reward"}
+    s, b = get(app, "/v1/theses/th-1", h)
+    assert b["thesis"]["received_at"] == "2026-03-20T22:00:00+00:00"        # the detail shares the summary shape

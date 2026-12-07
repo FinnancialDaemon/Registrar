@@ -14,13 +14,14 @@
   report weekly [--days N] [--rule-version N]     read-only (registrar_ro), plain text
 Global: `--plane {registrar,hub}` (or REGISTRAR_PLANE; default registrar) selects the instance: the personal Registrar (above) or
 Registrar-Hub (S13). `--instance` is NOT the plane: it filters by source Analysts instance_id. Under `--plane hub` only these exist:
-  migrate | doctor | ingest [--desk DIR] | track | settings set KEY VALUE | settings show | gate-snapshot | serve | token create|list|revoke | relay [--once]
+  migrate | doctor | ingest [--desk DIR] | track | settings set KEY VALUE | settings show | gate-snapshot | serve | token create NAME --ttl D [--file PATH]|list|revoke|rotate NAME [--grace D]|audit | relay [--once]
 and every other command exits 1 with `refused: plane=hub`. `ingest`/`settings` under plane registrar are refused the same way.
 `track` takes its prices from an injectable source (`main(argv, source=...)`); there is no write route for agents here."""
 import argparse
 import json
 import os
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import psycopg
@@ -69,9 +70,14 @@ def _parser() -> _Parser:
     sv = sub.add_parser("serve")        # Hub only: the read API on loopback
     sv.add_argument("--host", default="127.0.0.1"); sv.add_argument("--port", type=int, default=8707)
     tk = sub.add_parser("token").add_subparsers(dest="sub", required=True, parser_class=_Parser)   # Hub only: read-API tokens
-    tkc = tk.add_parser("create"); tkc.add_argument("name"); tkc.add_argument("--ttl")
+    tkc = tk.add_parser("create"); tkc.add_argument("name")
+    tkc.add_argument("--ttl", required=True, help="REQUIRED, no default: for example 30d (maximum 90d)")
+    tkc.add_argument("--file", help="write the token to this new file (mode 600) instead of printing it")
     tk.add_parser("list")
     tkr = tk.add_parser("revoke"); tkr.add_argument("selector")
+    tkt = tk.add_parser("rotate"); tkt.add_argument("selector")
+    tkt.add_argument("--grace", help="keep the old secret valid for this long, for example 1h (maximum 1d)")
+    tk.add_parser("audit")
     rl = sub.add_parser("relay")        # Hub only: drain the outbox to EventHub (EVENTHUB_URL, EVENTHUB_TOKEN_FILE)
     rl.add_argument("--once", action="store_true", help="drain what is pending and exit (0 = nothing left, 1 = something stays queued)")
     sub.add_parser("gate-snapshot")     # Hub only: compute the go-live gate report and append a gate_snapshot row
@@ -292,15 +298,44 @@ def _auth_db() -> Path:
     return config.home() / "secrets" / "api-auth.db"
 
 
+def _write_token_file(path: Path, token: str):
+    """Create `path` exclusively with mode 600 (never overwrites, never follows a symlink) and write the token to it."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(token + "\n")
+
+
 def _token(ns) -> int:
     try:
+        path = None
+        if ns.sub == "create" and ns.file:
+            path = Path(ns.file).expanduser()
+            if os.path.lexists(path):
+                raise hub_auth.AuthError(f"{path} already exists; remove it first or rotate the token")
         st = hub_auth.AuthStore(_auth_db(), clock)
         try:
             if ns.sub == "create":
                 tid, tok = st.create(ns.name, ttl=ns.ttl)
-                print(f"token {tid} created (scope read). Shown once, keep it secret:\n{tok}")
+                if path:
+                    try:
+                        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                        _write_token_file(path, tok)
+                    except OSError:
+                        st.revoke(tid)           # a token nobody holds must not stay active
+                        raise hub_auth.AuthError(f"cannot write the token file {path}; the token was revoked") from None
+                    print(f"token {ns.name} written to {path} (mode 600); it is not shown")
+                else:
+                    print(tok)
+                    print("this is the only time the token is shown; give it to its holder as a Bearer token (scope read)")
             elif ns.sub == "revoke":
                 print(f"token {st.revoke(ns.selector)} revoked")
+            elif ns.sub == "rotate":
+                grace = hub_auth.parse_ttl(ns.grace) if ns.grace else timedelta(0)
+                print(st.rotate(ns.selector, grace)[1])
+                print("this is the only time the token is shown; the old secret " + ("is dead now" if not ns.grace else f"stays valid for {ns.grace}"))
+            elif ns.sub == "audit":
+                for r in st.audit():
+                    print(f"{r.at:%Y-%m-%d %H:%M:%S} {r.event:8} {'ok ' if r.ok else 'DENY'} {r.name or '-':16} {r.detail}")
             else:
                 now = clock.now()
                 for t in st.list():

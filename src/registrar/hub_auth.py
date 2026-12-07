@@ -1,8 +1,8 @@
 """Tokens of the Hub's read API, following the siblings' pattern (DataFeeder/EventHub `auth.py`): opaque bearer strings
 `rg_<id>_<secret>`, only a SHA-256 of the secret is stored (the secret is 256 bits of randomness), a SQLite file `api-auth.db` created
-mode 600 (default <home>/secrets), expiry (default 30 days, at most 90), revocation, an audit table that never holds a secret or a body.
+mode 600 (default <home>/secrets), expiry (`--ttl` is required, no default, at most 90 days), rotation (optional grace of at most one day), revocation, an audit table that never holds a secret or a body.
 The only scope is `read`; the API has no write route. Tokens are created by the person at the CLI on this machine
-(`registrar --plane hub token create NAME`); there is no network route to create one. No rotation yet (create a new one, revoke the old)."""
+(`registrar --plane hub token create NAME`); there is no network route to create one."""
 from __future__ import annotations
 
 import hashlib
@@ -19,20 +19,21 @@ from pathlib import Path
 PREFIX = "rg"
 SCOPES = frozenset({"read"})
 DAY = timedelta(days=1)
-MAX_TTL, DEFAULT_TTL = 90 * DAY, 30 * DAY
+MAX_TTL = 90 * DAY
+MAX_GRACE = DAY                       # an old secret never outlives a rotation by more than this
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,39}\Z")
 ID_RE = re.compile(r"^[0-9a-f]{16}\Z")
 SECRET_RE = re.compile(r"^[0-9a-f]{64}\Z")
 TTL_RE = re.compile(r"^([0-9]+)([dhm])\Z")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA = """
 CREATE TABLE tokens (
-    id TEXT PRIMARY KEY, name TEXT NOT NULL, scopes TEXT NOT NULL, secret_hash TEXT NOT NULL,
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, scopes TEXT NOT NULL, secret_hash TEXT NOT NULL, prev_hash TEXT, prev_valid_until TEXT,
     created_at TEXT NOT NULL, expires_at TEXT NOT NULL, revoked_at TEXT, last_used_at TEXT, call_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX tokens_active_name ON tokens(name) WHERE revoked_at IS NULL;
 CREATE TABLE audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, token_id TEXT, name TEXT, event TEXT NOT NULL, detail TEXT NOT NULL, ok INTEGER NOT NULL);
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 """
 
 
@@ -113,6 +114,11 @@ class AuthStore:
             v = self._db.execute("PRAGMA user_version").fetchone()[0]
             if v == 0:
                 self._db.executescript(SCHEMA)
+            elif v == 1:      # v1 had no rotation: add the grace columns in place
+                with self._db:
+                    self._db.execute("ALTER TABLE tokens ADD COLUMN prev_hash TEXT")
+                    self._db.execute("ALTER TABLE tokens ADD COLUMN prev_valid_until TEXT")
+                    self._db.execute("PRAGMA user_version = 2")
             elif v != SCHEMA_VERSION:
                 raise AuthError(f"unknown auth database schema version {v}; refusing to use it")
         except BaseException:
@@ -145,8 +151,10 @@ class AuthStore:
         scopes = sorted(set(scopes))
         if not scopes or any(s not in SCOPES for s in scopes):
             self._deny("create", f"scope not allowed (known: {', '.join(sorted(SCOPES))})", name=name)
+        if ttl is None or (isinstance(ttl, str) and not ttl.strip()):
+            self._deny("create", "ttl is required (no default): for example --ttl 30d, at most 90d", name=name)
         try:
-            ttl = DEFAULT_TTL if ttl is None else parse_ttl(ttl)
+            ttl = parse_ttl(ttl)
         except AuthError as e:
             self._deny("create", str(e), name=name)
         if ttl > MAX_TTL:
@@ -175,7 +183,11 @@ class AuthStore:
         row = self._db.execute("SELECT * FROM tokens WHERE id=?", (tid,)).fetchone()
         if row is None:
             fail("invalid token", "unknown token id", tid)
-        if not hmac.compare_digest(_sha(secret), row["secret_hash"]):
+        digest, ok = _sha(secret), False
+        ok = hmac.compare_digest(digest, row["secret_hash"])
+        if not ok and row["prev_hash"] and self._now() < _from(row["prev_valid_until"]):      # a rotation's grace period
+            ok = hmac.compare_digest(digest, row["prev_hash"])
+        if not ok:
             fail("invalid token", "wrong secret", tid, row["name"])
         info, now = self._info(row), self._now()
         if info.revoked_at is not None:
@@ -211,6 +223,29 @@ class AuthStore:
             self._db.execute("UPDATE tokens SET revoked_at=? WHERE id=?", (_ts(self._now()), row["id"]))
             self._audit("revoke", token_id=row["id"], name=row["name"])
         return row["id"]
+
+    def rotate(self, selector, grace=timedelta(0)):
+        """New secret, same id, scopes and lifetime (expiry restarts from now). The old secret stays valid for `grace` (at most
+        one day). Returns (id, token string); the string is shown once and never stored."""
+        row = self._db.execute("SELECT * FROM tokens WHERE id=? OR name=? ORDER BY (revoked_at IS NULL) DESC, created_at DESC LIMIT 1",
+                               (selector, selector)).fetchone()
+        if row is None:
+            raise AuthError("no such token")
+        ctx = {"token_id": row["id"], "name": row["name"]}
+        if row["revoked_at"] is not None:
+            self._deny("rotate", "token is revoked", **ctx)
+        if grace < timedelta(0):
+            self._deny("rotate", "grace cannot be negative", **ctx)
+        if grace > MAX_GRACE:
+            self._deny("rotate", f"grace too long: the maximum is {MAX_GRACE}", **ctx)
+        secret, now = secrets.token_hex(32), self._now()
+        lifetime = _from(row["expires_at"]) - _from(row["created_at"])
+        prev_hash, prev_until = (row["secret_hash"], _ts(now + grace)) if grace > timedelta(0) else (None, None)
+        with self._db:
+            self._db.execute("UPDATE tokens SET secret_hash=?, prev_hash=?, prev_valid_until=?, expires_at=? WHERE id=?",
+                             (_sha(secret), prev_hash, prev_until, _ts(now + lifetime), row["id"]))
+            self._audit("rotate", detail=f"grace={grace}", **ctx)
+        return row["id"], f"{PREFIX}_{row['id']}_{secret}"
 
     def audit(self):
         return [AuditRow(r["id"], _from(r["at"]), r["token_id"], r["name"], r["event"], r["detail"], bool(r["ok"]))

@@ -168,6 +168,7 @@ def state_of(kinds) -> str:
 
 def _thesis_summary(r) -> dict:
     return {"thesis_id": r["thesis_id"], "version": r["version"], "ticker": r["ticker"], "origin": r["origin"], "plan_date": r["plan_date"],
+            "received_at": r["received_at"],
             "state": state_of(r["kinds"]), "published": "published" in r["kinds"], "status": STATUS,
             "plan": {k: r["plan"].get(k) for k in LIST_PLAN_KEYS}, "risk_reward": r["derived"].get("risk_reward")}
 
