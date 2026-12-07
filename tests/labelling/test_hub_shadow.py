@@ -184,3 +184,16 @@ def test_fill_session_stop_counts_the_stop_price_in_mae():
     # fill 99 (open), stop 95 exit on the fill session: the position was at 95, so MAE = (95-99)/99 = -4.040404, never 0.
     d = run([("99", "101", "94", "96")]).to_dict()
     assert d["mae_pct"] == "-4.040404" and d["mae_pct"] == d["realized_return_pct"]
+
+
+def test_golden_json_is_byte_identical():
+    # A frozen scenario: fill d1 at min(98,100)=98 (open gap below entry); d2 high 112 >= 110: tp_hit at 110.
+    # ret 12.244898, r 4, benchmark 200 -> 204 = 2, excess 10.244898. Any change to rule hub-shadow-1 must change RULE_VERSION instead.
+    o = run([("98", "99", "97", "98.5"), ("99", "112", "98", "111")])
+    assert o.to_json() == (
+        '{"barrier":"tp_hit","benchmark_return_pct":"2.000000","complete":true,"events":[{"date":"2026-03-02","kind":"entry_triggered","price":"98.000000"},'
+        '{"date":"2026-03-03","kind":"tp_hit","price":"110.000000"}],"excess_pct":"10.244898","exit_date":"2026-03-03","exit_price":"110.000000",'
+        '"fill_date":"2026-03-02","fill_price":"98.000000","last_session":"2026-03-03","mae_pct":"0.000000","mfe_pct":"12.244898","notes":[],'
+        '"r_multiple":"4.000000","realized_return_pct":"12.244898","rule_version":"hub-shadow-1","status":"closed","unrealized_return_pct":null,'
+        '"window":{"dividends":"ignored","prices":"raw OHLC, plan prices rescaled for splits"}}')
+

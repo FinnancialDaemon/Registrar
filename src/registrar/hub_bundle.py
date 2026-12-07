@@ -43,6 +43,17 @@ FORBIDDEN_ANYWHERE = {"quote", "token", "token_name", "submission_id", "submitte
 VERDICTS = ("approve", "require_changes", "reject")
 ORIGINS = ("system", "user")
 VISIBILITIES = ("public", "submitter")
+LEGACY_ORIGINS = {"analyst": "system", "earnings_filter": "system"}     # v1.4 lineages.origin values (D46); `user` is unchanged
+
+
+def map_legacy_origin(value) -> str:
+    """The Hub's origin (system|user) for a value of either vocabulary. Pure and not wired into ingest or the API: the closed
+    bundle schema still accepts only system|user (widening it would be a format change, R13)."""
+    if isinstance(value, str) and value in ORIGINS:
+        return value
+    if isinstance(value, str) and value in LEGACY_ORIGINS:
+        return LEGACY_ORIGINS[value]
+    raise HubRejected("schema", f"origin {value!r} is neither system|user nor a legacy value")
 EARNINGS = ("NONE", "CONTAINED", "UNKNOWN")
 ID_RE = re.compile(r"^[A-Za-z0-9_.:\-]{1,80}\Z")
 SYMBOL_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}\Z")

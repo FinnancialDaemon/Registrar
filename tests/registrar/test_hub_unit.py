@@ -295,3 +295,14 @@ def test_hostile_bundles_are_rejections_never_exceptions():
     with pytest.raises(HB.HubRejected) as e:
         HB.load(b'{"envelope":' + b"[" * 100000 + b"]" * 100000 + b',"bundle":{}}')
     assert e.value.code == "envelope"
+
+
+@pytest.mark.parametrize("old,new", [("system", "system"), ("user", "user"), ("analyst", "system"), ("earnings_filter", "system")])
+def test_legacy_origin_values_map_to_system_or_user(old, new):
+    assert HB.map_legacy_origin(old) == new
+
+
+@pytest.mark.parametrize("bad", ["", "Analyst", "operator", None, 1])
+def test_unknown_origin_is_not_mapped(bad):
+    with pytest.raises(HB.HubRejected):
+        HB.map_legacy_origin(bad)
