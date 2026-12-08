@@ -9,6 +9,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "create_pg_role.sql"
 SUPER = os.environ.get("REGISTRAR_TEST_SUPER_DSN", "").strip()
@@ -37,7 +38,7 @@ def test_script_text_names_both_modes_and_the_personal_files():
 
 
 def psql(args, dbname="postgres"):
-    dsn = SUPER.rsplit("/", 1)[0] + "/" + dbname
+    dsn = make_conninfo(SUPER, dbname=dbname)
     return subprocess.run([PSQL, "-X", "-q", "-v", "ON_ERROR_STOP=1", *args, "-f", str(SCRIPT), dsn], capture_output=True, text=True, timeout=60)
 
 
@@ -122,10 +123,10 @@ def test_prefixed_roles_get_the_same_rights_as_their_plain_twins_on_a_migrated_s
     db = "rtest_rights_db"
     try:
         assert psql(["-v", f"dbname={db}"]).returncode == 0
-        migrate(SUPER.rsplit("/", 1)[0].replace("pgsu@", "registrar_owner@") + "/" + db)
+        migrate(make_conninfo(SUPER, user="registrar_owner", password=None, dbname=db))     # whatever the superuser is called
         p = psql(["-v", f"dbname={db}", "-v", f"role_prefix={PREFIX}", "-v", "skip_create_db=1"])
         assert p.returncode == 0, p.stderr
-        with psycopg.connect(SUPER.rsplit("/", 1)[0] + "/" + db, autocommit=True) as c:
+        with psycopg.connect(make_conninfo(SUPER, dbname=db), autocommit=True) as c:
             def privs(role):
                 return sorted(c.execute(
                     "SELECT c.relname, p FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace, "
