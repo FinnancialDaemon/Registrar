@@ -302,7 +302,7 @@ def _auth_db() -> Path:
     return config.home() / "secrets" / "api-auth.db"
 
 
-def _write_token_file(path: Path, token: str):
+def _write_token_file(path: Path, token: str, created: list):
     """Create `path` exclusively with mode 600 (never overwrites, never follows a symlink in the file name or the parent directory)
     and write the token to it. The parent is opened first without following a symlink and the file is created relative to it."""
     dfd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
@@ -310,27 +310,53 @@ def _write_token_file(path: Path, token: str):
         fd = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=dfd)
     finally:
         os.close(dfd)
+    created.append(path)         # this call made the file (the exclusive open succeeded): only now may a failure remove it
     with os.fdopen(fd, "w") as f:
         f.write(token + "\n")
+        f.flush()
+        os.fsync(f.fileno())     # on disk before the database commits the new secret
 
 
 _USER_RE = re.compile(r"[a-z][a-z0-9_-]{0,23}")
 
 
-def _deliver_to(path: Path):
-    """The `deliver` callback of create and rotate: write the token to the new file; on a failed write remove only the file this call made."""
+def _check_token_path(path: Path) -> Path:
+    """Refuse a path with `..` or with a symlink in any existing ancestor (the path is judged without following links)."""
+    if ".." in path.parts:
+        raise hub_auth.AuthError(f"{path} contains '..'; give the real path")
+    path = Path(os.path.abspath(path))
+    for anc in [path.parent, *path.parent.parents]:
+        if os.path.islink(anc):
+            raise hub_auth.AuthError(f"{anc} is a symlink; give the real directory")
+    return path
+
+
+def _make_parents(parent: Path):
+    """Create the missing ancestors one by one, each 0700 whatever the umask (existing ones are left as they are)."""
+    missing = [a for a in [parent, *parent.parents] if not a.exists()]
+    for d in reversed(missing):
+        d.mkdir(mode=0o700)
+        os.chmod(d, 0o700)
+
+
+def _with_token_file(path: Path, call):
+    """Run `call(deliver)` (a create or a rotate that passes `deliver` to the store). `deliver` writes the token to the new file inside the
+    store's transaction. Whatever fails, before or after delivery (the write itself, the commit, anything), the file is removed IF this call
+    created it; a file that already existed or that another process made is never touched."""
+    created: list = []
+
     def deliver(tok):
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            _write_token_file(path, tok)
-        except OSError:
+        _make_parents(path.parent)
+        _write_token_file(path, tok, created)
+    try:
+        return call(deliver)
+    except BaseException:
+        if created:
             try:
-                if os.path.lexists(path):
-                    path.unlink()          # only ours: the file did not exist before this call
+                path.unlink()
             except OSError:
                 pass
-            raise
-    return deliver
+        raise
 
 
 def _token(ns) -> int:
@@ -342,7 +368,7 @@ def _token(ns) -> int:
         if ns.sub in ("create", "rotate") and ns.file is not None:
             if not ns.file.strip():
                 raise hub_auth.AuthError("--file needs a path (an empty path would print the token; refused)")
-            path = Path(ns.file).expanduser()
+            path = _check_token_path(Path(ns.file).expanduser())
             if os.path.lexists(path):
                 raise hub_auth.AuthError(f"{path} already exists; remove it first" + (" or rotate the token" if ns.sub == "create" else ""))
             if os.path.islink(path.parent):
@@ -351,9 +377,8 @@ def _token(ns) -> int:
         try:
             if ns.sub == "create":
                 if path:
-                    deliver = _deliver_to(path)
                     try:
-                        st.create(ns.name, ttl=ns.ttl, deliver=deliver)
+                        _with_token_file(path, lambda deliver: st.create(ns.name, ttl=ns.ttl, deliver=deliver))
                     except OSError:
                         raise hub_auth.AuthError(f"cannot write the token file {path}; no token was created") from None
                     print(f"token {ns.name} written to {path} (mode 600); it is not shown")
@@ -364,7 +389,7 @@ def _token(ns) -> int:
                 print(f"token {st.revoke(ns.selector)} revoked")
             elif ns.sub == "rotate" and path:
                 try:
-                    st.rotate(ns.selector, ns.grace if ns.grace is not None else timedelta(0), deliver=_deliver_to(path))
+                    _with_token_file(path, lambda deliver: st.rotate(ns.selector, ns.grace if ns.grace is not None else timedelta(0), deliver=deliver))
                 except OSError:
                     raise hub_auth.AuthError(f"cannot write the token file {path}; the token was not rotated") from None
                 print(f"token {ns.selector} rotated; the new secret is in {path} (mode 600), it is not shown; the old secret "

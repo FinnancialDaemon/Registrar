@@ -122,8 +122,9 @@ def test_a_failed_write_leaves_no_partial_file_and_no_token(run, tmp_path, monke
     from registrar import cli
     path = tmp_path / "hub.token"
 
-    def short_write(p, token):
+    def short_write(p, token, created):
         fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        created.append(p)
         os.close(fd)
         raise OSError("disk full")
     monkeypatch.setattr(cli, "_write_token_file", short_write)
@@ -224,8 +225,9 @@ def test_a_failed_file_write_commits_no_rotation(run, tmp_path, monkeypatch):
     src, dest = tmp_path / "first", tmp_path / "dest"
     run("create", "reader", "--ttl", "7d", "--file", str(src))
 
-    def boom(p, token):
+    def boom(p, token, created):
         fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        created.append(p)
         os.close(fd)
         raise OSError("disk full")
     monkeypatch.setattr(cli, "_write_token_file", boom)
@@ -278,3 +280,66 @@ def test_plain_audit_still_works_after_the_new_flags(run):
     run("create", "reader", "--ttl", "7d")
     code, out = run("audit")
     assert code == 0 and "create" in out
+
+
+def test_a_failed_write_never_removes_a_file_this_call_did_not_create(run, tmp_path, monkeypatch):
+    from registrar import cli
+    dest = tmp_path / "dest"
+
+    def lost_race(p, token, created):          # someone else made the file first: our O_EXCL open failed, nothing was created by us
+        dest.write_text("theirs")
+        raise FileExistsError("race")
+    monkeypatch.setattr(cli, "_write_token_file", lost_race)
+    code, out = run("create", "reader", "--ttl", "7d", "--file", str(dest))
+    assert code == 1 and dest.read_text() == "theirs" and not tokens_in(out)
+    assert run("list")[1].strip() == ""
+
+
+@pytest.mark.parametrize("op", ["create", "rotate"])
+def test_a_failure_after_delivery_removes_the_file_for_any_exception(run, tmp_path, monkeypatch, op):
+    dest = tmp_path / "dest"
+    run("create", "reader", "--ttl", "7d")
+    name = "other" if op == "create" else "reader"
+    real = getattr(hub_auth.AuthStore, op)
+
+    def commit_fails(self, *a, **kw):
+        real(self, *a, **kw)
+        raise RuntimeError("commit failed")
+    monkeypatch.setattr(hub_auth.AuthStore, op, commit_fails)
+    args = [op, name, "--file", str(dest)] + (["--ttl", "7d"] if op == "create" else [])
+    code, out = run(*args)
+    assert code != 0 and not tokens_in(out)         # main reports an unexpected error as a failure
+    assert not dest.exists()
+
+
+def test_the_token_file_is_fsynced_before_commit(run, tmp_path, monkeypatch):
+    calls = []
+    real = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (calls.append(fd), real(fd))[1])
+    assert run("create", "reader", "--ttl", "7d", "--file", str(tmp_path / "t"))[0] == 0
+    assert calls
+
+
+@pytest.mark.parametrize("op", ["create", "rotate"])
+def test_a_symlinked_ancestor_or_a_dotdot_path_is_refused(run, tmp_path, op):
+    run("create", "reader", "--ttl", "7d")
+    real = tmp_path / "real"
+    (real / "sub").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(real)
+    extra = ["--ttl", "7d"] if op == "create" else []
+    name = "other" if op == "create" else "reader"
+    for bad in (tmp_path / "link" / "sub" / "t", tmp_path / "link" / "new" / "t", tmp_path / "real" / "sub" / ".." / "t"):
+        code, out = run(op, name, "--file", str(bad), *extra)
+        assert code == 1 and not tokens_in(out), bad
+    assert not (real / "sub" / "t").exists() and not (real / "t").exists() and not (real / "new").exists()
+
+
+def test_every_newly_created_parent_directory_is_0700(run, tmp_path):
+    path = tmp_path / "a" / "b" / "c" / "t"
+    old = os.umask(0)
+    try:
+        assert run("create", "reader", "--ttl", "7d", "--file", str(path))[0] == 0
+    finally:
+        os.umask(old)
+    for d in (path.parent, path.parent.parent, path.parent.parent.parent):
+        assert stat.S_IMODE(os.stat(d).st_mode) == 0o700, d

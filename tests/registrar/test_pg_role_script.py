@@ -21,6 +21,12 @@ TWIN = dict(zip(PREFIXED, ["registrar_owner", "registrar_app", "registrar_ro", "
 
 
 @pytest.mark.unit
+def test_the_prefixed_next_line_says_migrations_still_name_the_plain_roles():
+    t = SCRIPT.read_text()
+    assert "NOT usable yet" in t and "migrations still name the plain roles" in t
+
+
+@pytest.mark.unit
 def test_script_text_names_both_modes_and_the_personal_files():
     t = SCRIPT.read_text()
     assert "role_prefix" in t and "registrar_personal" in t
@@ -100,10 +106,10 @@ def test_prefixed_mode_makes_five_roles_and_no_filer_or_tracker(su):
 
 @pytest.mark.postgres
 @needs_pg
-@pytest.mark.parametrize("bad", ["Bad", "1abc", "a-b", "x" * 41, ""])
-def test_a_bad_prefix_is_refused_and_creates_nothing(su, bad):
+@pytest.mark.parametrize("bad", ["Bad", "1abc", "a-b", "x" * 41, "", "registrar", "predictor"])
+def test_a_bad_prefix_is_refused_with_a_nonzero_exit_and_creates_nothing(su, bad):
     p = psql(["-v", "dbname=rtest_bad_db", "-v", f"role_prefix={bad}"])
-    assert "role_prefix must be" in p.stdout + p.stderr
+    assert p.returncode != 0 and "role_prefix" in p.stdout + p.stderr
     assert not su.execute("SELECT 1 FROM pg_database WHERE datname='rtest_bad_db'").fetchone()
 
 

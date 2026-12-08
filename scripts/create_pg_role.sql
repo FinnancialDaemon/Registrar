@@ -35,7 +35,8 @@
 -- Prefixed mode (-v role_prefix=registrar_personal): FIVE roles, the same rights each, with the prefix in place of "registrar" (owner, app, ro,
 --   release) and predictor_app becoming PREFIX_predictor: registrar_personal_owner, _app, _ro, _release, _predictor. NO filer or tracker role and
 --   no Hub custody grants (the personal Registrar is not a Hub). The personal files are ~/FinnDaemon/var/registrar/secrets/db.env and release.env;
---   the DSN variable names stay REGISTRAR_*_DSN. Note: `registrar migrate` and the migrations name the plain roles; see CLAUDE.md (v2.1 build block).
+--   the DSN variable names stay REGISTRAR_*_DSN. The prefix is refused (exit status 3) when it is invalid or any NAME_owner|app|ro|release|predictor equals a plain role name
+--   (so `registrar` and `predictor` are refused). NOT usable yet: `registrar migrate` and the migrations still name the plain roles; see CLAUDE.md (v2.1 build block).
 -- Schemas, tables, triggers and grants are created by `registrar migrate` as the owner role, not here.
 
 \set ON_ERROR_STOP on
@@ -53,11 +54,13 @@
 
 -- role names: plain (default) or prefixed
 \if :{?role_prefix}
-  SELECT (:'role_prefix' ~ '^[a-z][a-z0-9_]{0,39}$') AS prefix_ok \gset
+  SELECT (:'role_prefix' ~ '^[a-z][a-z0-9_]{0,39}$'
+          AND NOT (ARRAY[:'role_prefix' || '_owner', :'role_prefix' || '_app', :'role_prefix' || '_ro', :'role_prefix' || '_release', :'role_prefix' || '_predictor']
+                   && ARRAY['registrar_owner','registrar_app','registrar_ro','predictor_app','registrar_release','registrar_filer','registrar_tracker'])) AS prefix_ok \gset
   \if :prefix_ok
   \else
-    \echo 'error: role_prefix must be lowercase letters, digits or _, start with a letter, at most 40 characters'
-    \quit
+    -- a real error (exit status 3 under ON_ERROR_STOP), not an echo: nothing below runs
+    DO $$ BEGIN RAISE EXCEPTION 'role_prefix must be lowercase letters, digits or _, start with a letter, be at most 40 characters, and must not make any plain role name (registrar_*, predictor_app)'; END $$;
   \endif
   \set r_owner :role_prefix _owner
   \set r_app :role_prefix _app
@@ -121,7 +124,8 @@ SELECT format('GRANT INSERT ON registrar.filing_releases, registrar.filing_event
 \unset QUIET
 \if :{?role_prefix}
   \echo 'done: five roles exist and can connect to' :dbname ':' :r_owner :r_app :r_ro :r_rel :r_pred
-  \echo 'Next: set REGISTRAR_OWNER_DSN and REGISTRAR_DSN in ~/FinnDaemon/var/registrar/secrets/db.env; put REGISTRAR_RELEASE_DSN ONLY in ~/FinnDaemon/var/registrar/secrets/release.env (mode 600), never in db.env (see docs/usage.md 4a), then: registrar migrate; registrar doctor'
+  \echo 'Roles only. NOT usable yet: the migrations still name the plain roles (registrar_owner, registrar_app, ...), so registrar migrate cannot set up this database. Known blocker, owner decision pending.'
+  \echo 'When it is decided, the files are ~/FinnDaemon/var/registrar/secrets/db.env (REGISTRAR_OWNER_DSN, REGISTRAR_DSN) and release.env (REGISTRAR_RELEASE_DSN only, mode 600, never in db.env).'
 \else
   \echo 'done: seven roles exist and can connect to' :dbname
   \echo 'Next: set REGISTRAR_OWNER_DSN and REGISTRAR_DSN in <home>/secrets/db.env (a Hub also REGISTRAR_FILER_DSN and REGISTRAR_TRACKER_DSN); put REGISTRAR_RELEASE_DSN ONLY in <home>/secrets/release.env (mode 600), never in db.env (see docs/usage.md 4a), then: registrar migrate; registrar doctor'
