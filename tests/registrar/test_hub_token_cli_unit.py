@@ -343,3 +343,12 @@ def test_every_newly_created_parent_directory_is_0700(run, tmp_path):
         os.umask(old)
     for d in (path.parent, path.parent.parent, path.parent.parent.parent):
         assert stat.S_IMODE(os.stat(d).st_mode) == 0o700, d
+
+
+def test_audit_user_matches_the_name_or_name_dot_anything(run):
+    import json
+    for n in ("alice.registrar", "alice.hub", "alice", "alice2.hub", "malice.hub", "bob.registrar"):
+        assert run("create", n, "--ttl", "7d")[0] == 0
+    rows = json.loads(run("audit", "--user", "alice", "--json")[1])
+    assert sorted(r["name"] for r in rows) == ["alice", "alice.hub", "alice.registrar"]
+    assert set(rows[0]) == {"name", "status", "expires_at", "calls", "last_used_at"}

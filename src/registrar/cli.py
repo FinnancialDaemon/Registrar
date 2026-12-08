@@ -80,7 +80,7 @@ def _parser() -> _Parser:
     tkt.add_argument("--grace", help="keep the old secret valid for this long, for example 1h (maximum 1d)")
     tkt.add_argument("--file", help="write the new token to this new file (mode 600) instead of printing it")
     tka = tk.add_parser("audit")
-    tka.add_argument("--user", help="with --json: only the tokens of this user (names NAME.hub or NAME)")
+    tka.add_argument("--user", help="with --json: only the tokens of this user (names NAME or NAME.<anything>)")
     tka.add_argument("--json", action="store_true", help="with --user: a JSON list of that user's tokens, never a secret or a hash")
     rl = sub.add_parser("relay")        # Hub only: drain the outbox to EventHub (EVENTHUB_URL, EVENTHUB_TOKEN_FILE)
     rl.add_argument("--once", action="store_true", help="drain what is pending and exit (0 = nothing left, 1 = something stays queued)")
@@ -403,7 +403,7 @@ def _token(ns) -> int:
                 now = clock.now()
                 print(json.dumps([{"name": t.name, "status": t.status(now), "expires_at": t.expires_at.isoformat(), "calls": t.call_count,
                                    "last_used_at": t.last_used_at.isoformat() if t.last_used_at else None}
-                                  for t in st.list() if t.name in (ns.user, f"{ns.user}.hub")], indent=1))
+                                  for t in st.list() if t.name == ns.user or t.name.startswith(ns.user + ".")], indent=1))
             elif ns.sub == "audit":
                 for r in st.audit():
                     print(f"{r.at:%Y-%m-%d %H:%M:%S} {r.event:8} {'ok ' if r.ok else 'DENY'} {r.name or '-':16} {r.detail}")
