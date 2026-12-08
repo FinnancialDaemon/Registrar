@@ -14,12 +14,13 @@
   report weekly [--days N] [--rule-version N]     read-only (registrar_ro), plain text
 Global: `--plane {registrar,hub}` (or REGISTRAR_PLANE; default registrar) selects the instance: the personal Registrar (above) or
 Registrar-Hub (S13). `--instance` is NOT the plane: it filters by source Analysts instance_id. Under `--plane hub` only these exist:
-  migrate | doctor | ingest [--desk DIR] | track | settings set KEY VALUE | settings show | gate-snapshot | serve | token create NAME --ttl D [--file PATH]|list|revoke|rotate NAME [--grace D]|audit | relay [--once]
+  migrate | doctor | ingest [--desk DIR] | track | settings set KEY VALUE | settings show | gate-snapshot | serve | token create NAME --ttl D [--file PATH]|list|revoke|rotate NAME [--grace D] [--file PATH]|audit [--user NAME --json] | relay [--once]
 and every other command exits 1 with `refused: plane=hub`. `ingest`/`settings` under plane registrar are refused the same way.
 `track` takes its prices from an injectable source (`main(argv, source=...)`); there is no write route for agents here."""
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -77,7 +78,10 @@ def _parser() -> _Parser:
     tkr = tk.add_parser("revoke"); tkr.add_argument("selector")
     tkt = tk.add_parser("rotate"); tkt.add_argument("selector")
     tkt.add_argument("--grace", help="keep the old secret valid for this long, for example 1h (maximum 1d)")
-    tk.add_parser("audit")
+    tkt.add_argument("--file", help="write the new token to this new file (mode 600) instead of printing it")
+    tka = tk.add_parser("audit")
+    tka.add_argument("--user", help="with --json: only the tokens of this user (names NAME.hub or NAME)")
+    tka.add_argument("--json", action="store_true", help="with --user: a JSON list of that user's tokens, never a secret or a hash")
     rl = sub.add_parser("relay")        # Hub only: drain the outbox to EventHub (EVENTHUB_URL, EVENTHUB_TOKEN_FILE)
     rl.add_argument("--once", action="store_true", help="drain what is pending and exit (0 = nothing left, 1 = something stays queued)")
     sub.add_parser("gate-snapshot")     # Hub only: compute the go-live gate report and append a gate_snapshot row
@@ -310,32 +314,44 @@ def _write_token_file(path: Path, token: str):
         f.write(token + "\n")
 
 
+_USER_RE = re.compile(r"[a-z][a-z0-9_-]{0,23}")
+
+
+def _deliver_to(path: Path):
+    """The `deliver` callback of create and rotate: write the token to the new file; on a failed write remove only the file this call made."""
+    def deliver(tok):
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            _write_token_file(path, tok)
+        except OSError:
+            try:
+                if os.path.lexists(path):
+                    path.unlink()          # only ours: the file did not exist before this call
+            except OSError:
+                pass
+            raise
+    return deliver
+
+
 def _token(ns) -> int:
     try:
         path = None
-        if ns.sub == "create" and ns.file is not None:
+        if ns.sub == "audit" and (ns.json != (ns.user is not None)):
+            print("usage error: token audit: --user NAME and --json go together", file=sys.stderr)
+            return 2
+        if ns.sub in ("create", "rotate") and ns.file is not None:
             if not ns.file.strip():
                 raise hub_auth.AuthError("--file needs a path (an empty path would print the token; refused)")
             path = Path(ns.file).expanduser()
             if os.path.lexists(path):
-                raise hub_auth.AuthError(f"{path} already exists; remove it first or rotate the token")
+                raise hub_auth.AuthError(f"{path} already exists; remove it first" + (" or rotate the token" if ns.sub == "create" else ""))
             if os.path.islink(path.parent):
                 raise hub_auth.AuthError(f"{path.parent} is a symlink; give the real directory")
         st = hub_auth.AuthStore(_auth_db(), clock)
         try:
             if ns.sub == "create":
                 if path:
-                    def deliver(tok):
-                        try:
-                            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                            _write_token_file(path, tok)
-                        except OSError:
-                            try:
-                                if os.path.lexists(path):
-                                    path.unlink()          # only ours: the file did not exist before this call
-                            except OSError:
-                                pass
-                            raise
+                    deliver = _deliver_to(path)
                     try:
                         st.create(ns.name, ttl=ns.ttl, deliver=deliver)
                     except OSError:
@@ -346,9 +362,23 @@ def _token(ns) -> int:
                     print("this is the only time the token is shown; give it to its holder as a Bearer token (scope read)")
             elif ns.sub == "revoke":
                 print(f"token {st.revoke(ns.selector)} revoked")
+            elif ns.sub == "rotate" and path:
+                try:
+                    st.rotate(ns.selector, ns.grace if ns.grace is not None else timedelta(0), deliver=_deliver_to(path))
+                except OSError:
+                    raise hub_auth.AuthError(f"cannot write the token file {path}; the token was not rotated") from None
+                print(f"token {ns.selector} rotated; the new secret is in {path} (mode 600), it is not shown; the old secret "
+                      + ("is dead now" if ns.grace is None else f"stays valid for {ns.grace}"))
             elif ns.sub == "rotate":
                 print(st.rotate(ns.selector, ns.grace if ns.grace is not None else timedelta(0))[1])
                 print("this is the only time the token is shown; the old secret " + ("is dead now" if ns.grace is None else f"stays valid for {ns.grace}"))
+            elif ns.sub == "audit" and ns.json:
+                if not _USER_RE.fullmatch(ns.user):
+                    raise hub_auth.AuthError("bad user name: lowercase letters, digits, '-' or '_', starting with a letter, at most 24")
+                now = clock.now()
+                print(json.dumps([{"name": t.name, "status": t.status(now), "expires_at": t.expires_at.isoformat(), "calls": t.call_count,
+                                   "last_used_at": t.last_used_at.isoformat() if t.last_used_at else None}
+                                  for t in st.list() if t.name in (ns.user, f"{ns.user}.hub")], indent=1))
             elif ns.sub == "audit":
                 for r in st.audit():
                     print(f"{r.at:%Y-%m-%d %H:%M:%S} {r.event:8} {'ok ' if r.ok else 'DENY'} {r.name or '-':16} {r.detail}")

@@ -244,10 +244,11 @@ class AuthStore:
             self._audit("revoke", token_id=row["id"], name=row["name"])
         return row["id"]
 
-    def rotate(self, selector, grace=timedelta(0)):
+    def rotate(self, selector, grace=timedelta(0), deliver=None):
         """New secret, same id, scopes and lifetime (expiry restarts from now, the lifetime never grows). Refused for a revoked or an
         expired token. The old secret stays valid for `grace` (at most one day, never past its own expiry). `grace` is a timedelta or
-        the CLI's text (parsed here so a bad value is audited). Returns (id, token string)."""
+        the CLI's text (parsed here so a bad value is audited). `deliver(token)`, when given, runs INSIDE the transaction after the row is
+        updated: if it raises, nothing is committed (the old secret stays the live one). Returns (id, token string)."""
         row = self._db.execute("SELECT * FROM tokens WHERE id=? OR name=? ORDER BY (revoked_at IS NULL) DESC, created_at DESC LIMIT 1",
                                (selector, selector)).fetchone()
         if row is None:
@@ -274,6 +275,8 @@ class AuthStore:
             self._db.execute("UPDATE tokens SET secret_hash=?, prev_hash=?, prev_valid_until=?, expires_at=? WHERE id=?",
                              (_sha(secret), prev_hash, prev_until, _ts(now + lifetime), row["id"]))
             self._audit("rotate", detail=f"grace={grace}", **ctx)
+            if deliver is not None:
+                deliver(f"{PREFIX}_{row['id']}_{secret}")
         return row["id"], f"{PREFIX}_{row['id']}_{secret}"
 
     def audit(self):

@@ -162,3 +162,119 @@ def test_bad_or_empty_grace_is_refused_audited_and_the_old_token_stays_valid(run
         assert sum(1 for r in store.audit() if r.event == "rotate" and not r.ok) == 3
     finally:
         store.close()
+
+
+# ---- v2.1 convention: `rotate NAME --grace D --file PATH` and `audit --user NAME --json` ----
+
+def _store(tmp_path):
+    return hub_auth.AuthStore(tmp_path / "home" / "secrets" / "api-auth.db", __import__("registrar").clock)
+
+
+def test_rotate_with_file_writes_the_secret_only_to_the_file(run, tmp_path):
+    src = tmp_path / "first"
+    run("create", "reader", "--ttl", "7d", "--file", str(src))
+    old = src.read_text().strip()
+    out_path = tmp_path / "out" / "rotated.token"
+    code, out = run("rotate", "reader", "--grace", "1h", "--file", str(out_path))
+    new = out_path.read_text().strip()
+    assert code == 0 and str(out_path) in out and not tokens_in(out) and new.rsplit("_", 1)[1] not in out
+    assert stat.S_IMODE(os.stat(out_path).st_mode) == 0o600 and new != old and new.split("_")[1] == old.split("_")[1]
+    st = _store(tmp_path)
+    try:
+        st.verify(new, "read")
+        st.verify(old, "read")                                           # inside the grace
+    finally:
+        st.close()
+
+
+def test_rotate_with_file_never_overwrites_and_rotates_nothing(run, tmp_path):
+    src, existing = tmp_path / "first", tmp_path / "exists"
+    run("create", "reader", "--ttl", "7d", "--file", str(src))
+    existing.write_text("keep")
+    code, out = run("rotate", "reader", "--file", str(existing))
+    assert code == 1 and "already exists" in out and existing.read_text() == "keep"
+    st = _store(tmp_path)
+    try:
+        st.verify(src.read_text().strip(), "read")                       # still the live secret
+        assert not any(r.event == "rotate" and r.ok for r in st.audit())
+    finally:
+        st.close()
+
+
+def test_rotate_with_empty_file_symlink_parent_or_symlink_file_is_refused(run, tmp_path):
+    src = tmp_path / "first"
+    run("create", "reader", "--ttl", "7d", "--file", str(src))
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    (tmp_path / "flink").symlink_to(tmp_path / "elsewhere")
+    for bad in ("", str(tmp_path / "link" / "t"), str(tmp_path / "flink")):
+        code, out = run("rotate", "reader", "--file", bad)
+        assert code != 0 and not tokens_in(out)
+    assert not (real / "t").exists() and not (tmp_path / "elsewhere").exists()
+    st = _store(tmp_path)
+    try:
+        st.verify(src.read_text().strip(), "read")
+    finally:
+        st.close()
+
+
+def test_a_failed_file_write_commits_no_rotation(run, tmp_path, monkeypatch):
+    from registrar import cli
+    src, dest = tmp_path / "first", tmp_path / "dest"
+    run("create", "reader", "--ttl", "7d", "--file", str(src))
+
+    def boom(p, token):
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+        raise OSError("disk full")
+    monkeypatch.setattr(cli, "_write_token_file", boom)
+    code, out = run("rotate", "reader", "--file", str(dest))
+    assert code == 1 and not tokens_in(out) and not dest.exists()
+    st = _store(tmp_path)
+    try:
+        st.verify(src.read_text().strip(), "read")                       # the old secret is still the live one
+        assert not any(r.event == "rotate" and r.ok for r in st.audit())
+    finally:
+        st.close()
+
+
+def test_rotate_with_file_keeps_the_grace_rules(run, tmp_path):
+    run("create", "reader", "--ttl", "7d")
+    dest = tmp_path / "dest"
+    code, out = run("rotate", "reader", "--grace", "25h", "--file", str(dest))
+    assert code == 1 and "grace too long" in out and not dest.exists()
+
+
+def test_audit_user_json_lists_that_users_tokens_and_no_secret(run, tmp_path):
+    import json
+    run("create", "alice.hub", "--ttl", "7d", "--file", str(tmp_path / "a"))
+    run("create", "bob.hub", "--ttl", "7d")
+    secret = (tmp_path / "a").read_text().strip().rsplit("_", 1)[1]
+    code, out = run("audit", "--user", "alice", "--json")
+    rows = json.loads(out)
+    assert code == 0 and [r["name"] for r in rows] == ["alice.hub"]
+    r = rows[0]
+    assert set(r) == {"name", "status", "expires_at", "calls", "last_used_at"} and r["status"] == "active" and r["calls"] == 0
+    assert r["last_used_at"] is None and secret not in out and "secret" not in out and "hash" not in out
+    assert json.loads(run("audit", "--user", "nobody", "--json")[1]) == []
+
+
+def test_audit_user_json_shows_revoked_and_rejects_a_bad_user_name(run):
+    import json
+    run("create", "alice.hub", "--ttl", "7d")
+    run("revoke", "alice.hub")
+    assert json.loads(run("audit", "--user", "alice", "--json")[1])[0]["status"] == "revoked"
+    for bad in ("Alice", "1a", "a" * 25, "a.b", ""):
+        code, out = run("audit", "--user", bad, "--json")
+        assert code != 0, bad
+
+
+def test_audit_user_and_json_go_together(run):
+    assert run("audit", "--json")[0] == 2 and run("audit", "--user", "alice")[0] == 2
+
+
+def test_plain_audit_still_works_after_the_new_flags(run):
+    run("create", "reader", "--ttl", "7d")
+    code, out = run("audit")
+    assert code == 0 and "create" in out
