@@ -36,7 +36,7 @@
 --   release) and predictor_app becoming PREFIX_predictor: registrar_personal_owner, _app, _ro, _release, _predictor. NO filer or tracker role and
 --   no Hub custody grants (the personal Registrar is not a Hub). The personal files are ~/FinnDaemon/var/registrar/secrets/db.env and release.env;
 --   the DSN variable names stay REGISTRAR_*_DSN. The prefix is refused (exit status 3) when it is invalid or any NAME_owner|app|ro|release|predictor equals a plain role name
---   (so `registrar` and `predictor` are refused). NOT usable yet: `registrar migrate` and the migrations still name the plain roles; see CLAUDE.md (v2.1 build block).
+--   (so `registrar` and `predictor` are refused). Registrar side: the setting `role_prefix` (note the closing underscore: `registrar_personal_`) via `registrar --role-prefix`, REGISTRAR_ROLE_PREFIX or db.env makes `registrar migrate`, the migrations and `doctor` use these names.
 -- Schemas, tables, triggers and grants are created by `registrar migrate` as the owner role, not here.
 
 \set ON_ERROR_STOP on
@@ -124,8 +124,8 @@ SELECT format('GRANT INSERT ON registrar.filing_releases, registrar.filing_event
 \unset QUIET
 \if :{?role_prefix}
   \echo 'done: five roles exist and can connect to' :dbname ':' :r_owner :r_app :r_ro :r_rel :r_pred
-  \echo 'Roles only. NOT usable yet: the migrations still name the plain roles (registrar_owner, registrar_app, ...), so registrar migrate cannot set up this database. Known blocker, owner decision pending.'
-  \echo 'When it is decided, the files are ~/FinnDaemon/var/registrar/secrets/db.env (REGISTRAR_OWNER_DSN, REGISTRAR_DSN) and release.env (REGISTRAR_RELEASE_DSN only, mode 600, never in db.env).'
+  \echo 'Next: put REGISTRAR_ROLE_PREFIX=' :role_prefix '_ in db.env (or pass registrar --role-prefix ' :role_prefix '_), then: registrar migrate; registrar doctor.'
+  \echo 'The files are ~/FinnDaemon/var/registrar/secrets/db.env (REGISTRAR_OWNER_DSN, REGISTRAR_DSN) and release.env (REGISTRAR_RELEASE_DSN only, mode 600, never in db.env).'
 \else
   \echo 'done: seven roles exist and can connect to' :dbname
   \echo 'Next: set REGISTRAR_OWNER_DSN and REGISTRAR_DSN in <home>/secrets/db.env (a Hub also REGISTRAR_FILER_DSN and REGISTRAR_TRACKER_DSN); put REGISTRAR_RELEASE_DSN ONLY in <home>/secrets/release.env (mode 600), never in db.env (see docs/usage.md 4a), then: registrar migrate; registrar doctor'

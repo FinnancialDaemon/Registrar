@@ -22,9 +22,9 @@ from decimal import Decimal
 import psycopg
 from psycopg.rows import dict_row
 
-from . import clock
+from . import clock, roles
 
-RO_ROLE = "registrar_ro"
+RO_ROLE = "registrar_ro"      # plain default; the role required is roles.name("ro") (setting role_prefix)
 NA = "n/a"
 R_NOTE = ("R-multiple: n/a (labelling no guarda el riesgo por operacion; "
           "no se calcula)")
@@ -157,8 +157,8 @@ def _connect(dsn: str):
                            options="-c default_transaction_read_only=on")
     try:
         who = conn.execute("SELECT current_user AS u").fetchone()["u"]
-        if who != RO_ROLE:
-            raise WeeklyError(f"report weekly runs as {RO_ROLE} only, this "
+        if who != roles.name("ro"):
+            raise WeeklyError(f"report weekly runs as {roles.name("ro")} only, this "
                               f"connection is {who}: set REGISTRAR_RO_DSN")
     except BaseException:
         conn.close()

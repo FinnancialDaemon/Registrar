@@ -26,7 +26,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from . import bundle as B
-from . import clock, filing, provenance
+from . import clock, filing, provenance, roles
 
 PASS, FAIL, INSUFFICIENT = "PASS", "FAIL", "INSUFFICIENT DATA"
 ATTESTED, NOT_ATTESTED = "ATTESTED", "NOT ATTESTED"
@@ -436,9 +436,9 @@ def run(ns, dsn: str) -> int:
             print(f"REFUSED: {e}")
             return 1
         if not rdsn:
-            print("REFUSED: releasing a held verdict needs its own database role: put REGISTRAR_RELEASE_DSN (registrar_release connection string) in "
+            print(f"REFUSED: releasing a held verdict needs its own database role: put REGISTRAR_RELEASE_DSN ({roles.name('release')} connection string) in "
                   f"{config.release_env_path()} (mode 600), or export it for this command. It is never read from db.env and never falls back to "
-                  "REGISTRAR_DSN; registrar_app cannot release. See docs/usage.md section 4a.")
+                  "REGISTRAR_DSN; " + roles.name('app') + " cannot release. See docs/usage.md section 4a.")
             return 1
         typed = cli._tty_confirm(f"Release held verdict #{ns.filing} of {ns.instance}? Type the filing number ({ns.filing}) to confirm: ")
         if typed != str(ns.filing):

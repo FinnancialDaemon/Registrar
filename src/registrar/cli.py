@@ -29,7 +29,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from . import bundle as B
-from . import clock, config, doctor, filing, gate, orders, plane, prices, rules, track
+from . import clock, config, doctor, filing, gate, orders, plane, prices, roles, rules, track
 from . import hub_api, hub_auth, hub_bundle, hub_gate, hub_ingest, hub_relay, hub_repo, hub_settings, hub_track
 from .migrate import migrate
 
@@ -46,6 +46,7 @@ class _Parser(argparse.ArgumentParser):
 def _parser() -> _Parser:
     p = _Parser(prog="registrar")
     p.add_argument("--plane", choices=list(plane.PLANES), help="instance: registrar (personal, default) or hub (Registrar-Hub, S13)")
+    p.add_argument("--role-prefix", dest="role_prefix", help="setting role_prefix: database role names are PREFIX+owner|app|ro|release|predictor (e.g. registrar_personal_); default empty = plain names; also REGISTRAR_ROLE_PREFIX or the same key in <home>/secrets/db.env")
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
     sub.add_parser("doctor")
     sub.add_parser("migrate")
@@ -130,7 +131,7 @@ def _app_dsn(role: str = "app") -> str:
     registrar_app is never a fallback for them (it holds no right on the Hub record)."""
     d = config.dsn(role)
     if not d:
-        var, who = config.ROLE_VARS[role], f"registrar_{'app' if role == 'app' else role}"
+        var, who = config.ROLE_VARS[role], roles.name(role)
         raise RuntimeError(f"set {var} ({who} connection string): env or <home>/secrets/db.env")
     try:
         c = psycopg.connect(d, autocommit=True, connect_timeout=5)
@@ -144,7 +145,7 @@ def _app_dsn(role: str = "app") -> str:
 def _ro_dsn() -> str:
     dsn = config.dsn("ro")
     if not dsn:
-        raise RuntimeError("set REGISTRAR_RO_DSN (registrar_ro connection string): env or <home>/secrets/db.env")
+        raise RuntimeError(f"set REGISTRAR_RO_DSN ({roles.name('ro')} connection string): env or <home>/secrets/db.env")
     try:
         c = psycopg.connect(dsn, autocommit=True, connect_timeout=5)
     except psycopg.OperationalError:
@@ -167,6 +168,7 @@ def main(argv: list[str] | None = None, *, source=None) -> int:
     ns.argv = args   # the command as run, for the audit columns of a real fill
     try:
         plane.use(plane.resolve(ns.plane))
+        roles.use(roles.resolve(ns.role_prefix))
     except ValueError as e:
         print(f"usage error: {e}", file=sys.stderr)
         return 2
@@ -189,7 +191,7 @@ def _run(ns, source) -> int:
     if ns.cmd == "migrate":
         dsn = config.dsn("owner")
         if not dsn:
-            print("FAIL: set REGISTRAR_OWNER_DSN (registrar_owner connection string)")
+            print(f"FAIL: set REGISTRAR_OWNER_DSN ({roles.name('owner')} connection string)")
             return 1
         applied = migrate(dsn, plane.current())
         print(f"applied: {applied}" if applied else "up to date")
@@ -204,7 +206,7 @@ def _run(ns, source) -> int:
         if ns.sub == "set":
             odsn = config.dsn("owner")      # the owner's numbers: only the owner role writes them (migration 0029)
             if not odsn:
-                print("FAIL: set REGISTRAR_OWNER_DSN (registrar_owner connection string): the owner's numbers are written by the owner role")
+                print(f"FAIL: set REGISTRAR_OWNER_DSN ({roles.name('owner')} connection string): the owner's numbers are written by the owner role")
                 return 1
             print(f"{ns.key} = {hub_settings.set_value(odsn, ns.key, ns.value)}")
         else:

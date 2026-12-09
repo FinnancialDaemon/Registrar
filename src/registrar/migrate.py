@@ -6,8 +6,9 @@ from importlib import resources
 import psycopg
 
 from . import plane as P
+from . import roles
 
-OWNER = "registrar_owner"
+OWNER = "registrar_owner"        # the plain default; the owner actually required is roles.name("owner") (setting role_prefix)
 LOCK_KEY = 7_352_001  # advisory lock: one migrator at a time
 
 
@@ -31,16 +32,19 @@ def available(plane: str = "registrar") -> list[tuple[int, str, str]]:
     return sorted(out)
 
 
-def migrate(dsn: str, plane: str = "registrar") -> list[int]:
+def migrate(dsn: str, plane: str = "registrar", role_prefix: str | None = None) -> list[int]:
     """Apply pending migrations of `plane`; return the versions applied (empty when up to date). A database made for the other
-    plane, or a legacy (pre-0027) database asked to become a hub, is refused."""
+    plane, or a legacy (pre-0027) database asked to become a hub, is refused. `role_prefix` (default: the process setting, empty = plain
+    role names) names the owner that must run this and the roles the migrations grant to."""
+    prefix = roles.validate(roles.current() if role_prefix is None else role_prefix)
+    owner = roles.name("owner", prefix)
     if plane not in P.PLANES:
         raise ValueError(f"unknown plane {plane!r}")
     applied: list[int] = []
     with psycopg.connect(dsn, autocommit=True) as c:
         who = c.execute("SELECT current_user").fetchone()[0]
-        if who != OWNER:
-            raise PermissionError(f"migrations run as {OWNER}, not {who}")
+        if who != owner:
+            raise PermissionError(f"migrations run as {owner}, not {who}")
         have = P.recorded(c)
         if have is not None and have != plane:
             raise P.PlaneRefused(f"refused: this database belongs to plane={have}, migrate was asked for plane={plane}")
@@ -55,7 +59,7 @@ def migrate(dsn: str, plane: str = "registrar") -> list[int]:
                 if version in done:
                     continue
                 with c.transaction():
-                    c.execute(sql)  # type: ignore[arg-type]
+                    c.execute(roles.render(sql, prefix))  # type: ignore[arg-type]
                     if version == META_VERSION:
                         c.execute("INSERT INTO registrar.meta (key, value) VALUES ('plane', %s)", (plane,))
                     c.execute("INSERT INTO registrar.schema_migrations (version, name) VALUES (%s, %s)", (version, name))

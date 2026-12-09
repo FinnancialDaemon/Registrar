@@ -22,9 +22,9 @@ TWIN = dict(zip(PREFIXED, ["registrar_owner", "registrar_app", "registrar_ro", "
 
 
 @pytest.mark.unit
-def test_the_prefixed_next_line_says_migrations_still_name_the_plain_roles():
+def test_the_prefixed_next_line_points_to_the_role_prefix_setting():
     t = SCRIPT.read_text()
-    assert "NOT usable yet" in t and "migrations still name the plain roles" in t
+    assert "NOT usable yet" not in t and "REGISTRAR_ROLE_PREFIX" in t and "--role-prefix" in t
 
 
 @pytest.mark.unit
