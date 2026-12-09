@@ -28,6 +28,8 @@ def validate(prefix: str) -> str:
     if not isinstance(prefix, str) or not _PREFIX_RE.fullmatch(prefix) or len(prefix) > MAX_PREFIX:
         raise ValueError(f"role_prefix {prefix!r} is invalid: lowercase letters, digits and _, starting with a letter, ending with _, "
                          f"at most {MAX_PREFIX} characters (or empty for the plain role names)")
+    if prefix.startswith("pg_"):
+        raise ValueError(f"role_prefix {prefix!r} is reserved: names starting with pg_ belong to PostgreSQL; use a different prefix")
     if set(names_unchecked(prefix).values()) & set(PLAIN.values()):
         raise ValueError(f"role_prefix {prefix!r} would make a plain role name (registrar_*, predictor_app); use a different prefix")
     return prefix
@@ -58,9 +60,15 @@ def current() -> str:
 
 
 def resolve(flag: str | None) -> str:
-    """Flag first, then REGISTRAR_ROLE_PREFIX, then <home>/secrets/db.env, else empty. An empty flag means not given."""
+    """The first of: the flag (given, even empty: `--role-prefix ""` forces plain names), REGISTRAR_ROLE_PREFIX (set, even empty),
+    <home>/secrets/db.env; else empty. Every value is stripped."""
     from . import config
-    p = flag or (os.environ.get(ENV_VAR) or "").strip() or config._secrets_file().get(ENV_VAR, "").strip()
+    if flag is not None:
+        p = flag.strip()
+    elif ENV_VAR in os.environ:
+        p = os.environ[ENV_VAR].strip()
+    else:
+        p = config._secrets_file().get(ENV_VAR, "").strip()
     return validate(p)
 
 

@@ -3,6 +3,7 @@ same rights per role). The text tests always run; the psql tests need a superuse
 of the throwaway PostgreSQL, loopback) and psql, and skip without them."""
 import glob
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -25,6 +26,14 @@ TWIN = dict(zip(PREFIXED, ["registrar_owner", "registrar_app", "registrar_ro", "
 def test_the_prefixed_next_line_points_to_the_role_prefix_setting():
     t = SCRIPT.read_text()
     assert "NOT usable yet" not in t and "REGISTRAR_ROLE_PREFIX" in t and "--role-prefix" in t
+
+
+@pytest.mark.unit
+def test_the_prefixed_hint_has_no_space_inside_the_prefix():
+    # psql's \echo joins its arguments with a space, so ":role_prefix '_'" would print "registrar_personal _"
+    t = SCRIPT.read_text()
+    assert not re.search(r"\\echo[^\n]*:role_prefix\s+'_", t)
+    assert not re.search(r"\\echo[^\n]*'\s+:role_prefix\s+'", t)
 
 
 @pytest.mark.unit

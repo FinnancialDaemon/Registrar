@@ -32,6 +32,21 @@ def test_valid_prefixes(ok):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("bad", ["pg_", "pg_x_", "pg_personal_", "pg_1_"])
+def test_pg_prefix_is_reserved_by_postgres(bad):
+    with pytest.raises(ValueError, match="pg_.*reserved"):
+        roles.validate(bad)
+    with pytest.raises(ValueError, match="pg_"):
+        roles.names(bad)
+
+
+@pytest.mark.unit
+def test_only_a_pg_start_is_reserved():
+    assert roles.validate("pgx_") == "pgx_"
+    assert roles.validate("registrar_personal_") == "registrar_personal_"
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("bad", ["registrar_personal", "Registrar_", "1abc_", "_x_", "a-b_", "a b_", "a;drop_", "p" * 41 + "_", "_",
                                  "registrar_", "predictor_", "registrar_personal_\n"])
 def test_invalid_prefixes_refused(bad):
@@ -75,7 +90,37 @@ def test_resolution_order(temp_home, monkeypatch):
     monkeypatch.setenv("REGISTRAR_ROLE_PREFIX", "from_env_")
     assert roles.resolve(None) == "from_env_"
     assert roles.resolve("from_flag_") == "from_flag_"
-    assert roles.resolve("") == "from_env_"          # an empty flag is "not given", like --plane
+    assert roles.resolve("") == ""                   # an empty flag is given: it forces the plain names, over env and file
+
+
+@pytest.mark.unit
+def test_empty_flag_forces_plain_names_over_env_and_file(temp_home, monkeypatch):
+    (temp_home / "secrets").mkdir()
+    (temp_home / "secrets" / "db.env").write_text("REGISTRAR_ROLE_PREFIX=from_file_\n")
+    monkeypatch.setenv("REGISTRAR_ROLE_PREFIX", "from_env_")
+    assert roles.resolve("") == ""
+    assert roles.resolve("   ") == ""                # stripped first, so whitespace is an empty flag too
+
+
+@pytest.mark.unit
+def test_present_env_wins_over_file_even_when_empty(temp_home, monkeypatch):
+    (temp_home / "secrets").mkdir()
+    (temp_home / "secrets" / "db.env").write_text("REGISTRAR_ROLE_PREFIX=from_file_\n")
+    monkeypatch.setenv("REGISTRAR_ROLE_PREFIX", "")
+    assert roles.resolve(None) == ""                 # an exported empty variable is a setting: plain names, file ignored
+    monkeypatch.setenv("REGISTRAR_ROLE_PREFIX", "   ")
+    assert roles.resolve(None) == ""
+
+
+@pytest.mark.unit
+def test_values_are_stripped_from_flag_env_and_file(temp_home, monkeypatch):
+    (temp_home / "secrets").mkdir()
+    (temp_home / "secrets" / "db.env").write_text("REGISTRAR_ROLE_PREFIX=  from_file_  \n")
+    monkeypatch.delenv("REGISTRAR_ROLE_PREFIX", raising=False)
+    assert roles.resolve(None) == "from_file_"
+    monkeypatch.setenv("REGISTRAR_ROLE_PREFIX", "  from_env_\t")
+    assert roles.resolve(None) == "from_env_"
+    assert roles.resolve("  from_flag_ ") == "from_flag_"
 
 
 @pytest.mark.unit
@@ -281,6 +326,21 @@ def test_cli_default_messages_unchanged(capsys):
 def test_cli_invalid_prefix_is_usage_error(capsys):
     assert main(["--role-prefix", "Bad", "migrate"]) == 2
     assert "role_prefix" in capsys.readouterr().err
+
+
+@pytest.mark.unit
+def test_cli_pg_prefix_is_usage_error_with_a_clear_message(capsys):
+    assert main(["--role-prefix", "pg_personal_", "migrate"]) == 2
+    err = capsys.readouterr().err
+    assert "pg_" in err and "reserved" in err
+
+
+@pytest.mark.unit
+def test_cli_empty_flag_forces_plain_names_over_env(monkeypatch, capsys):
+    monkeypatch.setenv("REGISTRAR_ROLE_PREFIX", PFX)
+    assert main(["--role-prefix", "", "migrate"]) == 1
+    assert roles.current() == ""
+    assert "registrar_owner connection string" in capsys.readouterr().out
 
 
 @pytest.mark.unit

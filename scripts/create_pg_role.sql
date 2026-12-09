@@ -124,7 +124,10 @@ SELECT format('GRANT INSERT ON registrar.filing_releases, registrar.filing_event
 \unset QUIET
 \if :{?role_prefix}
   \echo 'done: five roles exist and can connect to' :dbname ':' :r_owner :r_app :r_ro :r_rel :r_pred
-  \echo 'Next: put REGISTRAR_ROLE_PREFIX=' :role_prefix '_ in db.env (or pass registrar --role-prefix ' :role_prefix '_), then: registrar migrate; registrar doctor.'
+  -- \echo joins its arguments with spaces, so the full prefix (with its closing underscore) is built in SQL first
+  SELECT format('Next: put REGISTRAR_ROLE_PREFIX=%s in db.env (or pass registrar --role-prefix %s), then: registrar migrate; registrar doctor.',
+                :'role_prefix' || '_', :'role_prefix' || '_') AS hint \gset
+  \echo :hint
   \echo 'The files are ~/FinnDaemon/var/registrar/secrets/db.env (REGISTRAR_OWNER_DSN, REGISTRAR_DSN) and release.env (REGISTRAR_RELEASE_DSN only, mode 600, never in db.env).'
 \else
   \echo 'done: seven roles exist and can connect to' :dbname
