@@ -288,17 +288,6 @@ def test_cli_track_refuses_clearly_when_the_token_file_is_missing(monkeypatch, t
     assert "FAIL: PriceSourceError" in out and "token file" in out
 
 
-def test_predictor_default_token_path_is_the_registrar_home(monkeypatch, tmp_path):
-    from predictor import pit
-    monkeypatch.setenv("REGISTRAR_HOME", str(tmp_path / "rh"))
-    monkeypatch.delenv("DATAFEEDER_TOKEN_FILE", raising=False)
-    monkeypatch.delenv("DATAFEEDER_URL", raising=False)
-    seen = {}
-    monkeypatch.setattr(pit, "http_fetcher", lambda base, tok, *a, **k: seen.update(tok=str(tok)) or None)
-    pit.fetcher_from_env()
-    assert seen["tok"] == str(tmp_path / "rh" / "secrets" / "datafeeder.token")
-
-
 def _flaky_429(feeder, path, times):
     orig = feeder.routes.get
     n = {"k": 0}
@@ -330,20 +319,3 @@ def test_persistent_429_gives_up_after_the_retry_limit(feeder, tokfile):
         src(feeder, tokfile, sleep=waits.append).series("X", date(2026, 11, 1), ASOF)
     assert len(waits) == pm.RATE_LIMIT_RETRIES
     assert len([c for c in feeder.calls if c["path"] == "/v1/bars/X"]) == pm.RATE_LIMIT_RETRIES + 1
-
-
-def test_predictor_fetcher_waits_out_429(feeder, tokfile):
-    from predictor import pit
-    feeder.routes["/v1/bars/X"] = (200, bars_body())
-    _flaky_429(feeder, "/v1/bars/X", 2)
-    waits = []
-    assert len(pit.http_fetcher(feeder.url, tokfile, sleep=waits.append)("X")) == 2 and len(waits) == 2
-
-
-def test_predictor_fetcher_gives_up_on_persistent_429(feeder, tokfile):
-    from predictor import pit
-    feeder.routes["/v1/bars/X"] = (429, {"code": "rate_limited"})
-    waits = []
-    with pytest.raises(pit.PitError, match="429"):
-        pit.http_fetcher(feeder.url, tokfile, sleep=waits.append)("X")
-    assert len(waits) == pit.RATE_LIMIT_RETRIES

@@ -7,5 +7,6 @@ choices listed in `labelling.simulate` (module docstring).
 """
 from .model import Bar, Fill, LabellingError, Outcome, Rule, Split, Success, bar
 from .simulate import simulate
+from . import hub_shadow
 
-__all__ = ["Bar", "Fill", "LabellingError", "Outcome", "Rule", "Split", "Success", "bar", "simulate"]
+__all__ = ["Bar", "Fill", "LabellingError", "Outcome", "Rule", "Split", "Success", "bar", "simulate", "hub_shadow"]

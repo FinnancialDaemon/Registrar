@@ -36,10 +36,11 @@ from psycopg.rows import dict_row
 from labelling.model import q6
 
 from . import provenance as PV
+from . import roles
 from . import rules as R
 
 NOTICE = "labelled input, not an instruction"
-RO_ROLE = "registrar_ro"
+RO_ROLE = "registrar_ro"      # plain default; the role required is roles.name("ro") (setting role_prefix)
 MODES = ("live_forward", "historic_approx")
 HIST_LABEL = "historic_approx: research replay, never counted in the live record, never merged with live_forward"
 Z_DEFAULT = Decimal("1.959964")
@@ -225,8 +226,8 @@ def _connect(dsn: str):
     conn = psycopg.connect(dsn, autocommit=True, row_factory=dict_row, options="-c default_transaction_read_only=on")
     try:
         who = conn.execute("SELECT current_user AS u").fetchone()["u"]
-        if who != RO_ROLE:
-            raise TrackRecordError(f"track_record runs as {RO_ROLE} only, this connection is {who}: set REGISTRAR_RO_DSN")
+        if who != roles.name("ro"):
+            raise TrackRecordError(f"track_record runs as {roles.name("ro")} only, this connection is {who}: set REGISTRAR_RO_DSN")
     except BaseException:
         conn.close()
         raise

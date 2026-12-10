@@ -145,7 +145,7 @@ def test_module_issues_select_statements_only():
         assert not re.search(r"\b(INSERT|UPDATE|DELETE|TRUNCATE|CREATE|"
                              r"ALTER|DROP|GRANT)\b", s), s
     assert "default_transaction_read_only=on" in src
-    assert 'RO_ROLE = "registrar_ro"' in src
+    assert 'RO_ROLE = "registrar_ro"' in src and 'roles.name("ro")' in src
 
 
 @pytest.mark.parametrize("days", [0, -1, 367])

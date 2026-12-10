@@ -185,7 +185,7 @@ def rebuild(pg, monkeypatch=None, upto=None):
         return M.migrate(pg["OWNER"])
     every = M.available()
     with monkeypatch.context() as m:
-        m.setattr(M, "available", lambda: [x for x in every if x[0] <= upto])
+        m.setattr(M, "available", lambda plane="registrar": [x for x in every if x[0] <= upto])
         return M.migrate(pg["OWNER"])
 
 
@@ -211,7 +211,7 @@ def test_migration_0026_on_a_database_with_existing_rows(pg, temp_home, monkeypa
             go(pg, temp_home, pick_rows(), inst)
         assert counts(pg, inst) == (len(before["filings"]), 2)
         before = snapshot(pg)
-        assert M.migrate(pg["OWNER"]) == [26]
+        assert M.migrate(pg["OWNER"]) == [26, 27]            # 0027 (the plane record) is newer; a legacy database becomes plane registrar
         assert snapshot(pg) == before                        # no existing row touched
         assert M.migrate(pg["OWNER"]) == []
         assert len(go(pg, temp_home, pick_rows(), inst).applied) == 10
