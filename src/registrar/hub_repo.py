@@ -29,10 +29,16 @@ class PgRepo:
         with self._conn() as c:
             c.execute("SELECT 1 FROM registrar.reader_settings LIMIT 1")
 
-    def theses(self, after: int, limit: int, origin: str | None = None) -> list[dict]:
+    def theses(self, after: int, origin: str | None = None, status: str | None = None,
+               ticker: str | None = None, since=None) -> list[dict]:
+        # `status` is derived from event kinds (state_of) and is applied by the API layer; ticker/since
+        # filter on stored columns here. `after` pages on the filed-event cursor (ev.seq).
         with self._conn() as c:
-            rows = c.execute(THESES_SQL + "WHERE ev.seq > %s AND (%s::text IS NULL OR i.origin = %s) ORDER BY ev.seq LIMIT %s",
-                             (after, origin, origin, limit + 1)).fetchall()
+            rows = c.execute(THESES_SQL + "WHERE ev.seq > %s AND (%s::text IS NULL OR i.origin = %s) "
+                                           "AND (%s IS NULL OR i.symbol = %s) "
+                                           "AND (%s IS NULL OR i.received_at >= %s) "
+                                           "ORDER BY ev.seq",
+                             (after, origin, origin, ticker, ticker, since, since)).fetchall()
         return [dict(zip(COLS, r)) for r in rows]
 
     def thesis(self, thesis_id: str) -> dict | None:

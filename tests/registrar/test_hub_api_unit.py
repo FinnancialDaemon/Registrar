@@ -20,9 +20,9 @@ class Clk:
         return T0
 
 
-def thesis(i, kinds=("filed", "published"), origin="system"):
-    return {"thesis_id": f"th-{i}", "version": 1, "ticker": "XYZ", "origin": origin, "plan_date": date(2026, 3, 2), "received_at": T0, "seq": i,
-            "plan": {"ticker": "XYZ", "entry_price": "100", "stop_price": "95", "target_price": "110", "entry_valid_until": "2026-03-06",
+def thesis(i, kinds=("filed", "published"), origin="system", ticker="XYZ"):
+    return {"thesis_id": f"th-{i}", "version": 1, "ticker": ticker, "origin": origin, "plan_date": date(2026, 3, 2), "received_at": T0, "seq": i,
+            "plan": {"ticker": ticker, "entry_price": "100", "stop_price": "95", "target_price": "110", "entry_valid_until": "2026-03-06",
                      "time_stop_date": "2026-03-11", "rationale": "model text"},
             "derived": {"risk_reward": "2.000000"}, "snapshot": {"reference_price": "99.50"}, "evidence": [{"ref": "https://x/y"}], "kinds": list(kinds)}
 
@@ -37,8 +37,13 @@ class FakeRepo:
         if self.down:
             raise RuntimeError("boom: secret dsn")
 
-    def theses(self, after, limit, origin=None):
-        return [r for r in self.rows if r["seq"] > after and (origin is None or r["origin"] == origin)][:limit + 1]
+    def theses(self, after, origin=None, status=None, ticker=None, since=None):
+        rows = [r for r in self.rows if r["seq"] > after and (origin is None or r["origin"] == origin)]
+        if ticker is not None:
+            rows = [r for r in rows if r["ticker"] == ticker]
+        if since is not None:
+            rows = [r for r in rows if r["received_at"] >= since]
+        return rows
 
     def thesis(self, tid):
         return next((r for r in self.rows if r["thesis_id"] == tid), None)
@@ -120,6 +125,119 @@ def test_limit_is_capped_at_200_and_after_pages_without_gaps(make):
     assert [t["thesis_id"] for t in b2["theses"]][0] == "th-201" and len(b2["theses"]) == 50 and b2["next_after"] is None
     for bad in ("limit=0", "limit=x", "after=-1", "after=x", "bogus=1"):
         assert get(app, "/v1/theses?" + bad, h)[0] == 422
+
+
+def test_theses_status_filter(make):
+    def repo_with(*theses):
+        class R(FakeRepo):
+            def __init__(self):
+                self.rows = list(theses)
+                self.cfg = {}
+                self.down = False
+
+            def ping(self): pass
+
+            def thesis(self, tid):
+                return next((r for r in self.rows if r["thesis_id"] == tid), None)
+
+            def events(self, tid, after, limit):
+                return []
+
+            def outcome(self, tid):
+                return None
+
+            def settings(self):
+                return {}
+
+            def stats_rows(self):
+                return [], []
+
+            def gates(self):
+                return []
+        return R()
+
+    published = thesis(1, kinds=("filed", "published"), origin="system", ticker="AAA")
+    entered = thesis(2, kinds=("filed", "published", "entry_triggered"), origin="system", ticker="BBB")
+    hit = thesis(3, kinds=("filed", "published", "tp_hit"), origin="user", ticker="AAA")
+    filed_only = thesis(4, kinds=("filed",), origin="system", ticker="CCC")
+    app, h, _ = make(repo_with(published, entered, hit, filed_only))
+
+    s, b = get(app, "/v1/theses?status=published", h)
+    assert s == 200 and b["limit"] == 50
+    assert [t["thesis_id"] for t in b["theses"]] == ["th-1"]
+    s, b = get(app, "/v1/theses?status=entered", h)
+    assert s == 200 and [t["thesis_id"] for t in b["theses"]] == ["th-2"]
+    s, b = get(app, "/v1/theses?status=tp_hit", h)
+    assert s == 200 and [t["thesis_id"] for t in b["theses"]] == ["th-3"]
+    s, b = get(app, "/v1/theses?status=filed", h)
+    assert s == 200 and [t["thesis_id"] for t in b["theses"]] == ["th-4"]
+    # discarded/rejected are accepted values (match nothing today)
+    s, b = get(app, "/v1/theses?status=discarded", h)
+    assert s == 200 and b["theses"] == []
+    s, b = get(app, "/v1/theses?status=rejected", h)
+    assert s == 200 and b["theses"] == []
+    # invalid status -> 422
+    assert get(app, "/v1/theses?status=bogus", h)[0] == 422
+
+
+def test_theses_ticker_and_since_filters(make):
+    def repo_with(*theses):
+        class R(FakeRepo):
+            def __init__(self):
+                self.rows = list(theses)
+                self.cfg = {}
+                self.down = False
+
+            def ping(self): pass
+
+            def thesis(self, tid):
+                return next((r for r in self.rows if r["thesis_id"] == tid), None)
+
+            def events(self, tid, after, limit):
+                return []
+
+            def outcome(self, tid):
+                return None
+
+            def settings(self):
+                return {}
+
+            def stats_rows(self):
+                return [], []
+
+            def gates(self):
+                return []
+        return R()
+
+    aaa = thesis(1, kinds=("filed", "published"), origin="system",
+                  ticker="AAA")
+    bbb = thesis(2, kinds=("filed", "published"), origin="system",
+                  ticker="BBB")
+    app, h, _ = make(repo_with(aaa, bbb))
+    s, b = get(app, "/v1/theses?ticker=AAA", h)
+    assert s == 200
+    assert [t["thesis_id"] for t in b["theses"]] == ["th-1"]
+    s, b = get(app, "/v1/theses?ticker=ZZZ", h)
+    assert s == 200 and b["theses"] == []        # exact symbol, no match
+    assert get(app, "/v1/theses?ticker=1X", h)[0] == 422     # bad symbol shape
+    # since: received_at >= instant
+    since_z = T0.strftime("%Y-%m-%dT%H:%M:%SZ")
+    s, b = get(app, f"/v1/theses?since={since_z}", h)
+    assert s == 200 and len(b["theses"]) == 2
+    later = (T0.replace(hour=23)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    s, b = get(app, f"/v1/theses?since={later}", h)
+    assert s == 200 and b["theses"] == []
+    assert get(app, "/v1/theses?since=not-an-instant", h)[0] == 422
+    assert get(app, "/v1/theses?since=2026-03-20", h)[0] == 422     # no zone
+
+
+def test_theses_unknown_param_still_422(make):
+    app, h, _ = make()
+    assert get(app, "/v1/theses?origin=system&bogus=1", h)[0] == 422
+    assert get(app, "/v1/theses?status=published&bogus=1", h)[0] == 422
+    # valid combination works
+    s, b = get(app, "/v1/theses?origin=system&status=published&limit=5", h)
+    assert s == 200 and b["limit"] == 5
 
 
 def test_thesis_list_has_numbers_only_and_detail_labels_model_text(make):

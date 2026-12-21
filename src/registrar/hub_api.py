@@ -41,8 +41,13 @@ RULE = "registrar-hub request validation"
 THESIS_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,119}\Z")
 EVENT_DETAIL_KEYS = ("date", "price", "rule_version")      # the public part of an event's detail (never a bundle hash)
 TERMINAL = ("tp_hit", "sl_hit", "time_stop", "expired_unfilled")
+# status values the /v1/theses `status` filter accepts: the lifecycle states state_of() can produce,
+# plus discarded/rejected which are public per decision 130 (they are not currently stored as thesis
+# states, so the filter simply matches nothing for them until they are).
+THESIS_STATUSES = ("filed", "published", "entered", "tp_hit", "sl_hit", "time_stop", "expired_unfilled", "discarded", "rejected")
 LIST_PLAN_KEYS = ("ticker", "entry_price", "stop_price", "target_price", "entry_valid_until", "time_stop_date")
 MODEL_TEXT_FIELDS = ["plan.rationale", "plan.invalidation", "plan.entry_conditions", "plan.exit_conditions"]
+TICKER_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}\Z")
 
 
 class ConfigError(RuntimeError):
@@ -141,6 +146,19 @@ def _unknown(query, allowed):
     extra = sorted(set(query) - set(allowed))
     if extra:
         _fail(422, "unknown_parameter", f"unknown parameter: {', '.join(extra)}")
+
+
+def _instant(query, name):
+    raw = query.get(name)
+    if raw is None:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        dt = None
+    if dt is None or dt.tzinfo is None:
+        _fail(422, "invalid_field", f"{name} must be an ISO instant with a zone, like 2026-12-01T00:00:00Z")
+    return dt
 
 
 def _paging(query, allowed=()):
@@ -286,11 +304,21 @@ class HubApp:
         return {"healthy": True}
 
     def _h_theses(self, params, query):
-        after, limit = _paging(query, {"origin"})
+        after, limit = _paging(query, {"origin", "status", "ticker", "since"})
         origin = query.get("origin")
         if origin is not None and origin not in ("system", "user"):
             _fail(422, "invalid_field", "origin must be system or user")
-        rows = self.ctx.repo.theses(after, limit, origin)
+        status = query.get("status")
+        if status is not None and status not in THESIS_STATUSES:
+            _fail(422, "invalid_field", "status must be " + ", ".join(THESIS_STATUSES))
+        ticker = query.get("ticker")
+        if ticker is not None and not TICKER_RE.match(ticker):
+            _fail(422, "invalid_field", "ticker must be 1-10 characters: a letter, then "
+                  "letters, digits, '.' or '-'")
+        since = _instant(query, "since")
+        rows = self.ctx.repo.theses(after, origin, status=status, ticker=ticker, since=since)
+        if status is not None:
+            rows = [r for r in rows if state_of(r["kinds"]) == status]
         more = len(rows) > limit
         rows = rows[:limit]
         return {"theses": [_thesis_summary(r) for r in rows], "limit": limit, "next_after": rows[-1]["seq"] if more else None}
