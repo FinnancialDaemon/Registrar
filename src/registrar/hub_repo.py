@@ -35,8 +35,8 @@ class PgRepo:
         # filter on stored columns here. `after` pages on the filed-event cursor (ev.seq).
         with self._conn() as c:
             rows = c.execute(THESES_SQL + "WHERE ev.seq > %s AND (%s::text IS NULL OR i.origin = %s) "
-                                           "AND (%s IS NULL OR i.symbol = %s) "
-                                           "AND (%s IS NULL OR i.received_at >= %s) "
+                                           "AND (%s::text IS NULL OR i.symbol = %s) "
+                                           "AND (%s::timestamptz IS NULL OR i.received_at >= %s) "
                                            "ORDER BY ev.seq",
                              (after, origin, origin, ticker, ticker, since, since)).fetchall()
         return [dict(zip(COLS, r)) for r in rows]

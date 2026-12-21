@@ -158,3 +158,15 @@ def test_received_at_in_the_listing_is_the_hub_ingest_stamp(api):
     stamp = q(d["RO"], "SELECT received_at FROM registrar.public_idea WHERE idea_id = 'pub'")[0][0]
     t = get("/v1/theses")[1]["theses"][0]
     assert datetime.fromisoformat(t["received_at"]) == stamp
+
+
+def test_theses_optional_params_return_200(api):
+    """Regression for D76: optional params bind untyped NULLs, rejected unless cast."""
+    d, desk, get = api
+    filed(d, desk)
+    assert get("/v1/theses")[0] == 200
+    assert get("/v1/theses?status=published")[0] == 200
+    assert get("/v1/theses?origin=system")[0] == 200
+    assert get("/v1/theses?ticker=XYZ")[0] == 200
+    assert get("/v1/theses?since=2026-01-01T00:00:00Z")[0] == 200
+    assert get("/v1/theses?ticker=XYZ&since=2026-01-01T00:00:00Z")[0] == 200
