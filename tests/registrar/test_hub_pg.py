@@ -328,11 +328,11 @@ def test_tracking_fills_hits_target_writes_outcome_and_grades(hub):
     # filled at 100 (open 101 > entry), exit 110: +10 %, R = 10/5 = 2; benchmark open 03-03 200 -> close 03-04 210 = 5 %, excess 5
     row = q(d["OWNER"], "SELECT rule_version, status, realized_return_pct::text, r_multiple::text, excess_pct::text, \"window\"->>'dividends' FROM registrar.outcome")[0]
     assert row == ("hub-shadow-1", "closed", "10.000000", "2.000000", "5.000000", "ignored")
-    # idea grades: 5 sessions (03-03..03-09) and 10 sessions (..03-16) are reached by 03-20; 15 is not.
+    # idea grades: 1, 2, 3, 5 and 10 sessions are reached by 03-20 (14 sessions from 03-03); 15 is not.
     # 5: XYZ open 03-03 101 -> close 03-09 111 = 9.900990; SPY open 200 -> close 200 = 0.
     g = {r[0]: r[1] for r in q(d["OWNER"], "SELECT horizon, excess_pct::text FROM registrar.idea_grade")}
-    assert set(g) == {"5_sessions", "10_sessions"} and g["5_sessions"] == "9.900990"
-    assert res["events"] == 2 and res["outcomes"] == 1 and res["grades"] == 2 and res["errors"] == 0
+    assert set(g) == {"1_sessions", "2_sessions", "3_sessions", "5_sessions", "10_sessions"} and g["5_sessions"] == "9.900990"
+    assert res["events"] == 2 and res["outcomes"] == 1 and res["grades"] == 5 and res["errors"] == 0
     assert q(d["OWNER"], "SELECT status FROM registrar.job_runs WHERE job='hub_track'") == [("ok",)]
     # a second run changes nothing
     again = track(d, H.FakePrices(H.market()))
@@ -410,8 +410,8 @@ def test_every_idea_is_graded_even_without_a_plan_or_with_a_rejection(hub):
     run_ingest(d, desk)
     track(d, H.FakePrices(H.market()))
     assert sorted(set(r[0] for r in q(d["OWNER"], "SELECT idea_id FROM registrar.idea_grade"))) == ["disc", "sub"]
-    assert q(d["RO"], "SELECT count(*) FROM registrar.public_idea_grade") == [(2,)]       # the public idea, 5 and 10 sessions
-    assert q(d["RO"], "SELECT count(*) FROM registrar.stats_idea_grade WHERE visibility='submitter'")[0][0] == 2
+    assert q(d["RO"], "SELECT count(*) FROM registrar.public_idea_grade") == [(5,)]       # the public idea, 1, 2, 3, 5 and 10 sessions
+    assert q(d["RO"], "SELECT count(*) FROM registrar.stats_idea_grade WHERE visibility='submitter'")[0][0] == 5
     assert q(d["RO"], "SELECT count(*) FROM registrar.public_idea_grade WHERE idea_id='sub'") == [(0,)]
 
 

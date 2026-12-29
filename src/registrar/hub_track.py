@@ -26,7 +26,7 @@ from . import hub_calendar as HC
 from . import hub_settings as SET
 
 TERMINAL = ("tp_hit", "sl_hit", "time_stop", "expired_unfilled")
-HORIZONS = (5, 10, 15)
+HORIZONS = (1, 2, 3, 5, 10, 15)   # D85: DAY/SHORT windows 1-3 added
 
 
 def run_track(dsn: str, source, *, now: datetime | None = None) -> dict:

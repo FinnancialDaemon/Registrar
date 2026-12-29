@@ -37,7 +37,7 @@ PLAN_TEXT = {"invalidation", "rationale"}
 PLAN_LISTS = {"entry_conditions", "exit_conditions"}
 PLAN_KEYS = PLAN_REQUIRED | PLAN_TEXT | PLAN_LISTS | {"earnings_window"}
 VALIDATOR_KEYS = {"valid", "rules", "derived", "profile_hash", "bars_as_of"}
-DERIVED_KEYS = {"expected_profit_pct", "max_risk_pct", "risk_reward", "horizon_sessions", "reference_price"}
+DERIVED_KEYS = {"expected_profit_pct", "max_risk_pct", "risk_reward", "horizon_sessions", "reference_price", "horizon_grades"}
 MODEL_FORBIDDEN = DERIVED_KEYS | {"bars_as_of"}      # never accepted from a model (desk.md section 6)
 FORBIDDEN_ANYWHERE = {"quote", "token", "token_name", "submission_id", "submitter", "user", "user_id", "email"}
 VERDICTS = ("approve", "require_changes", "reject")
@@ -146,6 +146,42 @@ def _closed(o, keys: set, what: str, required: set | None = None):
     extra, missing = set(o) - keys, (required if required is not None else keys) - set(o)
     if extra or missing:
         _bad(f"{what}: unknown keys {sorted(extra)}, missing keys {sorted(missing)}")
+
+
+# D85: exactly one DAY/SHORT entry with windows [1,2,3], exactly one
+# SWING entry with [5,10,15], unique classes, exactly one deciding
+# grade overall. Type-check window_sessions BEFORE sorting (a bare int
+# would raise TypeError, not a clean rejection).
+HGRADE_WINDOWS = {"DAY/SHORT": [1, 2, 3], "SWING": [5, 10, 15]}
+
+
+def _validate_horizon_grades(value, what):
+    if not isinstance(value, list) or not value:
+        _bad(f"{what} must be a non-empty list")
+    seen = set()
+    for i, g in enumerate(value):
+        _closed(g, {"horizon", "window_sessions", "decides"}, f"{what}[{i}]")
+        h = g["horizon"]
+        if h not in HGRADE_WINDOWS:
+            _bad(f"{what}[{i}].horizon must be DAY/SHORT or SWING")
+        if h in seen:
+            _bad(f"{what}[{i}].horizon {h} duplicated (one entry per class)")
+        seen.add(h)
+        ws = g["window_sessions"]
+        if (not isinstance(ws, list) or not ws
+                or not all(isinstance(x, int) and not isinstance(x, bool)
+                           and x >= 1 for x in ws)):
+            _bad(f"{what}[{i}].window_sessions must be a list of positive ints")
+        if sorted(ws) != sorted(HGRADE_WINDOWS[h]):
+            _bad(f"{what}[{i}].window_sessions must be "
+                 f"{HGRADE_WINDOWS[h]} for {h}")
+        if not isinstance(g["decides"], bool):
+            _bad(f"{what}[{i}].decides must be a boolean")
+    for h in HGRADE_WINDOWS:
+        if h not in seen:
+            _bad(f"{what} missing required class {h}")
+    if sum(1 for g in value if g["decides"]) != 1:
+        _bad(f"{what}: exactly one entry must have decides=true (D85)")
 
 
 def _id(v, what):
@@ -311,7 +347,11 @@ def _validate(env: dict, b: dict) -> Parsed:
                 _bad("validator rule.passed must be a boolean")
             _text(r["rule"], "rule.rule"); _text(r["detail"], "rule.detail")
         if v["derived"] is not None:
-            _closed(v["derived"], DERIVED_KEYS, "validator.derived")
+            _closed(v["derived"], DERIVED_KEYS, "validator.derived",
+                    required=DERIVED_KEYS - {"horizon_grades"})
+            if "horizon_grades" in v["derived"]:
+                _validate_horizon_grades(v["derived"]["horizon_grades"],
+                                         "validator.derived.horizon_grades")
         if _at(v["bars_as_of"], "validator.bars_as_of") != bars_as_of:
             _bad("validator.bars_as_of differs from the idea's bars_as_of")
     seen = set()
@@ -348,7 +388,11 @@ def _validate(env: dict, b: dict) -> Parsed:
         if t["plan"] != d["body"]["plan"]:
             _bad("thesis.plan differs from the plan of its draft")
         entry, stop, target = _check_plan(t["plan"], idea["symbol"], plan_date, "thesis.plan")
-        _closed(t["derived"], DERIVED_KEYS, "thesis.derived")
+        _closed(t["derived"], DERIVED_KEYS, "thesis.derived",
+                required=DERIVED_KEYS - {"horizon_grades"})
+        if "horizon_grades" in t["derived"]:
+            _validate_horizon_grades(t["derived"]["horizon_grades"],
+                                     "thesis.derived.horizon_grades")
         want = recompute_derived(entry, stop, target)
         for k, v in want.items():
             if t["derived"][k] != v:

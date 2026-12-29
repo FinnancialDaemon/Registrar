@@ -14,7 +14,7 @@ LOCK_KEY = 7_352_001  # advisory lock: one migrator at a time
 
 META_VERSION = 27          # creates registrar.meta; the plane row is written in the same transaction
 MONEY_MIGRATIONS = {24}    # real fills: skipped under plane=hub (the Hub holds no money tables)
-HUB_ONLY_MIGRATIONS = {28, 29, 30, 31, 32} # the Hub's idea/draft/thesis tables: not created under plane=registrar
+HUB_ONLY_MIGRATIONS = {28, 29, 30, 31, 32, 33} # the Hub's idea/draft/thesis tables: not created under plane=registrar
 
 
 def applies(version: int, plane: str) -> bool:
